@@ -38,7 +38,7 @@ On the Pi, from `~/app`: `~/app-rust/bin/emo` lists the commands. Logs: `journal
 | `config.rs` | every setting |
 | `camera.rs`, `img.rs` | newest camera frame; JPEG, resize, rotate |
 | `models.rs`, `onnx_patch.rs` | YuNet, SFace and HSEmotion on ONNX Runtime |
-| `vision.rs` | find faces and turn them upright |
+| `vision.rs` | find faces at any rotation and turn them upright |
 | `tracker.rs` | smoothing and deciding what to say |
 | `audio.rs`, `tts.rs` | playing and creating voice files |
 | `store.rs`, `mgmt.rs` | known faces; add, rename, delete, backup |
@@ -49,7 +49,9 @@ On the Pi, from `~/app`: `~/app-rust/bin/emo` lists the commands. Logs: `journal
 - Names are checked on the Pi. In Python, `DELETE ..` could wipe the app folder.
 - A face crop is shrunk to 320 px before its second detection. At full size YuNet missed 14 of 30
   close-up test faces; at 320 px it missed none.
-- Upside-down faces are no longer turned twice.
+- Works at any camera rotation. YuNet reports an upright-looking face even on an upside-down head, so
+  the program compares its scores at 8 angles instead of trusting its landmarks. It remembers the
+  camera's angle and, when nobody is found, tries one other angle per scan.
 - Scans every 0.6 s instead of 1.0 s (`PERIOD`).
 - The stream is drawn only while someone watches.
 - `LIST` and `STATUS` do not load the models. `QUIT` closes the connection.
@@ -68,4 +70,5 @@ Voices come from Microsoft's unofficial Edge service. If the built-in client fai
 ## Tests
 
 `bash dev.sh test --release` runs the unit tests on the Pi. `tests/parity.py` compares results with
-the Python version on real photos; it runs on the Pi and prints numbers only.
+the Python version on real photos, and `tests/rotation.py` measures recognition on turned copies of
+them. Both run on the Pi and print numbers only.

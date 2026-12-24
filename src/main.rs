@@ -35,7 +35,7 @@ const HELP: &str = "kullanım: emo <komut>
   cmd <satır>         tek bir telefon komutunu Bluetooth olmadan dener, ör. cmd LIST
   gen-voices          sounds/ klasörünü üretir (Wi-Fi gerekir)
   enroll [isim]       kişiyi fotoğraflar, sonra faces/ klasöründen herkesi yeniden öğrenir
-  analyze <jpg>...    fotoğrafları inceler, JSON yazar
+  analyze [--enroll] <jpg>...    fotoğrafları inceler, JSON yazar
 Veri klasörü: EMO_HOME, yoksa çalışma klasörü.";
 
 /// ONNX Runtime allows one environment per process, so it is created once and shared.
@@ -72,7 +72,7 @@ fn detect(base: &Path) -> Result<()> {
     }
     let camera = Arc::new(camera::Camera::open()?);
     let env = environment()?;
-    let mut det = Detector::load(&env, base, THREADS)?;
+    let mut finder = vision::Finder::new(Detector::load(&env, base, THREADS)?);
     let mut recognizer = Recognizer::load(&env, base, THREADS)?;
     let mut emotion = EmotionModel::load(&env, THREADS)?;
     let mut db = store::FaceDb::open(base)?;
@@ -102,10 +102,10 @@ fn detect(base: &Path) -> Result<()> {
             std::process::exit(1); // systemd starts it again
         };
         seq = n;
-        let scan = scan(base, &jpeg, &mut det, &mut recognizer, &mut emotion, &mut db, &mut tracker, clock);
+        let scan = scan(base, &jpeg, &mut finder, &mut recognizer, &mut emotion, &mut db, &mut tracker, clock);
         match scan {
             Ok(scan) => {
-                shared.set_labels(scan.live);
+                shared.set_labels(scan.live, finder.angle);
                 announce(&mut speaker, &mut tracker, &scan.pending);
             }
             Err(e) => println!("analiz hatası: {e:#}"),
@@ -126,7 +126,7 @@ fn detect(base: &Path) -> Result<()> {
 fn scan(
     base: &Path,
     jpeg: &[u8],
-    det: &mut Detector,
+    finder: &mut vision::Finder,
     recognizer: &mut Recognizer,
     emotion: &mut EmotionModel,
     db: &mut store::FaceDb,
@@ -135,7 +135,11 @@ fn scan(
 ) -> Result<tracker::Scan> {
     let start = Instant::now();
     let frame = Img::decode(jpeg, None)?;
-    let mut found = vision::find_faces(det, &frame, &vision::shrink_for_detection(&frame))?;
+    let before = finder.angle;
+    let mut found = finder.find(&frame)?;
+    if finder.angle != before {
+        println!("Kamera açısı: {}°", finder.angle);
+    }
     let max = distance::read_max_distance(base);
     let metres = |f: &vision::Found| FOCAL_PX * FACE_WIDTH_M / f.width;
     found.retain(|f| metres(f) <= max);
@@ -176,13 +180,23 @@ fn announce(speaker: &mut audio::Speaker, tracker: &mut Tracker, pending: &[trac
 fn analyze(base: &Path, paths: &[String]) -> Result<()> {
     let env = environment()?;
     let mut models = Enroller::load(&env, base)?;
+    let detector = Detector::load(&env, base, THREADS)?;
+    let mut finder = vision::Finder::new(detector);
     let mut emotion = EmotionModel::load(&env, THREADS)?;
     let mut db = store::FaceDb::open(base)?;
-    for path in paths {
+    let enroll = paths.first().is_some_and(|p| p == "--enroll");
+    for path in &paths[enroll as usize..] {
         let frame = Img::decode(&std::fs::read(path)?, None)?;
         let start = Instant::now();
         let mut faces = vec![];
-        for f in vision::find_faces(&mut models.detector, &frame, &vision::shrink_for_detection(&frame))? {
+        // Like a camera that was just turned: scan until the angle is found.
+        finder = vision::Finder::new(finder.det);
+        let (mut found, mut scans) = (vec![], 0);
+        while found.is_empty() && scans < vision::SEARCH.len() {
+            found = finder.find(&frame)?;
+            scans += 1;
+        }
+        for f in found {
             let v = models.recognizer.embed(&f.small, &f.face)?;
             let probs = emotion.probs(&f.crop)?;
             let probs: serde_json::Map<_, _> =
@@ -190,7 +204,10 @@ fn analyze(base: &Path, paths: &[String]) -> Result<()> {
             faces.push(json!({"bbox": f.bbox, "name": db.identify(&v), "probs": probs, "embedding": v}));
         }
         let ms = start.elapsed().as_millis();
-        println!("{}", json!({"path": path, "ms": ms as u64, "faces": faces, "enroll": models.embed_photo(&frame)?}));
+        println!(
+            "{}",
+            json!({"path": path, "ms": ms as u64, "scans": scans, "angle": finder.angle, "faces": faces, "enroll": if enroll { models.embed_photo(&frame)? } else { None }})
+        );
     }
     Ok(())
 }

@@ -6,7 +6,7 @@ use crate::models::{Face, decode_yunet, nms};
 use crate::onnx_patch::patch;
 use crate::store::{FaceDb, valid_name};
 use crate::tracker::{Seen, Tracker};
-use crate::vision::{crop_upright, is_upright};
+use crate::vision::{Pose, View, crop_face};
 use std::fs;
 
 // ---------- names: the phone app checks these, the Pi must too ----------
@@ -263,51 +263,54 @@ fn nms_keeps_the_best_of_overlapping_faces() {
     assert_eq!(kept.iter().map(|f| f.score).collect::<Vec<_>>(), [0.9, 0.7]);
 }
 
-// ---------- upright crop (ported from test_camera_rotation.py) ----------
-fn marks(re: [f32; 2], le: [f32; 2], mouth_y: f32) -> [[f32; 2]; 5] {
-    [re, le, [140.0, 140.0], [125.0, mouth_y], [155.0, mouth_y]]
-}
-
+// ---------- camera rotation ----------
 #[test]
-fn upright_means_eyes_above_mouth() {
-    assert!(is_upright(&marks([120.0, 120.0], [160.0, 120.0], 160.0)));
-    assert!(!is_upright(&marks([120.0, 160.0], [160.0, 160.0], 120.0)));
-}
-
-#[test]
-fn tilted_eyes_become_level() {
-    let mut base = Img::new(300, 300);
-    for y in 139..142 {
-        for x in 120..=180 {
-            base.data[(y * 300 + x) * 3] = 255;
-        }
+fn a_view_turned_by_90_is_an_exact_quarter_turn() {
+    let mut img = Img::new(64, 48);
+    for (i, v) in img.data.iter_mut().enumerate() {
+        *v = (i * 7 % 251) as u8;
     }
-    let m = rotation_matrix(150.0, 150.0, -20.0);
-    let tilted = warp(&base, invert(m), 300, 300, Border::Zero);
-    let at = |x: f64, y: f64| [(m[0] * x + m[1] * y + m[2]) as f32, (m[3] * x + m[4] * y + m[5]) as f32];
-    let f = Face { bbox: [100.0; 4], marks: marks(at(120.0, 140.0), at(180.0, 140.0), 160.0), score: 0.95 };
-    let crop = crop_upright(&tilted, &f, 1.0).unwrap();
-    let ys: Vec<usize> = (0..crop.w * crop.h).filter(|p| crop.data[p * 3] > 180).map(|p| p / crop.w).collect();
-    assert!(ys.len() > 10 && ys.iter().max().unwrap() - ys.iter().min().unwrap() <= 6);
+    // Views turn counter-clockwise, rotate90 clockwise.
+    for (angle, turns) in [(90, 3), (180, 2), (270, 1)] {
+        let (view, want) = (View::new(&img, angle, usize::MAX).img, img.rotate90(turns));
+        assert_eq!((view.w, view.h), (want.w, want.h));
+        assert!(view.data.iter().zip(&want.data).all(|(a, b)| a.abs_diff(*b) <= 1), "{angle}");
+    }
 }
 
 #[test]
-fn an_upside_down_face_is_turned_over() {
-    let mut frame = Img::new(320, 240);
-    frame.data[(70 * 320 + 120) * 3] = 255; // near the top of the box = chin side
-    let f = Face { bbox: [80.0, 60.0, 80.0, 100.0], marks: marks([100.0, 145.0], [140.0, 145.0], 85.0), score: 0.9 };
-    let crop = crop_upright(&frame, &f, 1.0).unwrap();
-    assert!(brightest(&crop).1 > crop.h / 2);
+fn a_diagonal_view_maps_back_to_the_picture_and_keeps_its_size_limit() {
+    let mut img = Img::new(320, 180);
+    img.fill_rect(248, 28, 253, 33, [255, 255, 255]); // center 250, 30
+    let view = View::new(&img, 45, 320 * 180);
+    assert!(view.img.w * view.img.h <= 321 * 181);
+    let (x, y) = brightest(&view.img);
+    let (x, y) = crate::img::apply(view.back, x as f64, y as f64);
+    assert!((x - 250.0).hypot(y - 30.0) < 4.0, "{x} {y}");
 }
 
 #[test]
-fn a_really_upside_down_head_is_not_flipped_twice() {
-    // Left/right eyes swap places in the image, so the eye angle itself is already 180 degrees.
-    let mut frame = Img::new(320, 240);
-    frame.data[(70 * 320 + 120) * 3] = 255;
-    let f = Face { bbox: [80.0, 60.0, 80.0, 100.0], marks: marks([140.0, 145.0], [100.0, 145.0], 85.0), score: 0.9 };
-    let crop = crop_upright(&frame, &f, 1.0).unwrap();
-    assert!(brightest(&crop).1 > crop.h / 2);
+fn the_crop_puts_the_chin_down_whatever_the_rotation() {
+    for angle in [0.0, 45.0, 90.0, 180.0, -90.0, -135.0] {
+        // Turning a picture by `angle` levels the face, so in the picture "down" is turned by -angle.
+        let (sin, cos) = f64::to_radians(angle).sin_cos();
+        let (x, y) = (200.0 - sin * 40.0, 200.0 + cos * 40.0);
+        let mut frame = Img::new(400, 400);
+        frame.fill_rect(x as i32 - 3, y as i32 - 3, x as i32 + 4, y as i32 + 4, [255; 3]);
+        let crop = crop_face(&frame, &Pose { cx: 200.0, cy: 200.0, w: 80.0, h: 100.0, angle }).unwrap();
+        let (bx, by) = brightest(&crop);
+        assert!(crop.h > crop.w, "{angle}: size is measured along the face");
+        assert!(bx.abs_diff(crop.w / 2) < 6 && by > crop.h * 3 / 4, "{angle}: {bx} {by}");
+    }
+}
+
+#[test]
+fn a_sideways_face_has_a_sideways_box_and_a_rounded_angle() {
+    let p = Pose { cx: 50.0, cy: 50.0, w: 20.0, h: 40.0, angle: -80.0 };
+    assert_eq!(p.bounds(100, 100), [0.3, 0.4, 0.4, 0.2]);
+    assert_eq!(p.step(), 270);
+    assert_eq!(Pose { angle: 178.0, ..p }.step(), 180);
+    assert_eq!(Pose { angle: -10.0, ..p }.step(), 0);
 }
 
 // ---------- ONNX patch ----------

@@ -2,7 +2,8 @@
 """Compares the Rust program with the Python version on the same photos (run on the Pi).
 
 usage: python parity.py <python-app-dir> <rust-binary> <data-dir>
-Prints numbers only; the photos never leave the Pi.
+Prints numbers only; the photos never leave the Pi. Rotated cameras are covered by rotation.py: Python
+cannot handle them.
 """
 import glob, json, os, subprocess, sys, tempfile, time
 
@@ -20,8 +21,7 @@ for i, p in enumerate(sorted(glob.glob(data + "/faces/*/*.jpg"))):
     img = cv2.imread(p)
     h, w = img.shape[:2]
     tilt = cv2.warpAffine(img, cv2.getRotationMatrix2D((w / 2, h / 2), 25, 1), (w, h))
-    for kind, v in {"asis": img, "tilt": tilt, "flip": cv2.rotate(img, cv2.ROTATE_180),
-                    "dark": (img * 0.5).astype(np.uint8)}.items():
+    for kind, v in {"asis": img, "tilt": tilt, "dark": (img * 0.5).astype(np.uint8)}.items():
         if kind != "asis" and i % 3:
             continue
         out = f"{tmp}/{i:02d}-{kind}.jpg"
@@ -29,7 +29,7 @@ for i, p in enumerate(sorted(glob.glob(data + "/faces/*/*.jpg"))):
         paths.append(out)
 
 rust = {}
-for line in subprocess.run([binary, "analyze", *paths], env={**os.environ, "EMO_HOME": data},
+for line in subprocess.run([binary, "analyze", "--enroll", *paths], env={**os.environ, "EMO_HOME": data},
                            capture_output=True, text=True, check=True).stdout.splitlines():
     if line.startswith("{"):
         r = json.loads(line)

@@ -2,20 +2,20 @@
 //!
 //! There is no password: anyone on the same network can use it, exactly like the Python version.
 use crate::camera::Camera;
-use crate::config::{SCORE_THR, STREAM_DETECT_W, STREAM_PORT};
+use crate::config::{STREAM_DETECT_W, STREAM_PORT};
 use crate::img::Img;
 use crate::mgmt;
 use crate::models::{Detector, iou};
 use crate::store::{FaceDb, safe_component};
 use crate::tracker::Live;
-use crate::vision::photos;
+use crate::vision::{photos, poses};
 use ab_glyph::{Font, FontVec, ScaleFont, point};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use zune_jpeg::zune_core::options::JpegScale;
@@ -33,6 +33,8 @@ struct Output {
 pub struct Shared {
     base: PathBuf,
     labels: Mutex<Option<(Instant, Vec<Live>)>>,
+    /// How the camera is turned, found by the scan loop.
+    angle: AtomicI32,
     output: Mutex<Output>,
     changed: Condvar,
     clients: AtomicUsize,
@@ -43,13 +45,15 @@ impl Shared {
         Arc::new(Shared {
             base: base.into(),
             labels: Mutex::default(),
+            angle: AtomicI32::new(0),
             output: Mutex::default(),
             changed: Condvar::new(),
             clients: AtomicUsize::new(0),
         })
     }
 
-    pub fn set_labels(&self, live: Vec<Live>) {
+    pub fn set_labels(&self, live: Vec<Live>, angle: i32) {
+        self.angle.store(angle, Relaxed);
         *self.labels.lock().unwrap() = Some((Instant::now(), live));
     }
 
@@ -119,15 +123,9 @@ fn draw_label(img: &mut Img, font: &FontVec, text: &str, x: i32, y: i32) {
 fn render(shared: &Shared, det: &mut Detector, font: Option<&FontVec>, jpeg: &[u8]) -> Result<Vec<u8>> {
     let mut img = Img::decode(jpeg, Some(JpegScale::Half))?;
     let small = img.resize(STREAM_DETECT_W, img.h * STREAM_DETECT_W / img.w);
-    let faces = det.detect(&small, SCORE_THR)?;
-    let (sw, sh) = (small.w as f64, small.h as f64);
-    let boxes: Vec<[f64; 4]> = faces
-        .iter()
-        .map(|f| {
-            let [x, y, w, h] = f.bbox.map(f64::from);
-            [x / sw, y / sh, w / sw, h / sh]
-        })
-        .collect();
+    let area = small.w * small.h.next_multiple_of(32);
+    let faces = poses(det, &small, shared.angle.load(Relaxed), area)?;
+    let boxes: Vec<[f64; 4]> = faces.iter().map(|f| f.bounds(small.w, small.h)).collect();
     let live = match &*shared.labels.lock().unwrap() {
         Some((t, live)) if t.elapsed() < Duration::from_secs(5) => live.clone(),
         _ => vec![],

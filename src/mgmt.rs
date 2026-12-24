@@ -4,7 +4,7 @@ use crate::config::SCORE_THR;
 use crate::img::Img;
 use crate::models::{Detector, Enroller};
 use crate::store::{FaceDb, safe_component, valid_name};
-use crate::vision::{best_rotation, photos, shrink};
+use crate::vision::{best_angle, photos, shrink};
 use crate::{tts, wifi};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -136,8 +136,8 @@ pub fn capture(base: &Path, det: &mut Detector, name: &str, count: usize) -> Res
         let (n, jpeg) = camera.next(seq).context("kameradan görüntü alınamadı")?;
         seq = n;
         let Ok(mut img) = Img::decode(&jpeg, None) else { continue };
-        if let Some(turns @ 1..) = best_rotation(det, &shrink(&img, 640), SCORE_THR)? {
-            img = img.rotate90(turns);
+        if let Some(angle @ 90..) = best_angle(det, &shrink(&img, 640), SCORE_THR, 90)? {
+            img = img.rotate90((4 - angle / 90) as u8); // rotate90 goes the other way
         }
         let path = dir.join(format!("{}.jpg", SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs()));
         fs::write(&path, img.encode(95)?)?;
