@@ -1,0 +1,14 @@
+[Unit]
+Description=Emotion detector (Rust)
+After=multi-user.target sound.target
+
+[Service]
+User=pi
+WorkingDirectory=/home/pi/app
+ExecStart=/home/pi/app-rust/bin/emo run
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

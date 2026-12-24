@@ -1,0 +1,433 @@
+//! Behaviour tests for everything that needs no camera, model or radio.
+use crate::audio::join;
+use crate::distance::{read_max_distance, write_max_distance};
+use crate::img::{Border, Img, invert, rotation_matrix, similarity, warp};
+use crate::models::{Face, decode_yunet, nms};
+use crate::onnx_patch::patch;
+use crate::store::{FaceDb, valid_name};
+use crate::tracker::{Seen, Tracker};
+use crate::vision::{crop_upright, is_upright};
+use std::fs;
+
+// ---------- names: the phone app checks these, the Pi must too ----------
+#[test]
+fn names_that_escape_the_faces_folder_are_rejected() {
+    for bad in ["", ".", "..", "../x", "a/b", "a\\b", "a b", "a\0", ".gizli"] {
+        assert!(!valid_name(bad), "{bad:?}");
+    }
+    for good in ["Gülşen", "mehmet", "Ali_2", "Çağrı-Can"] {
+        assert!(valid_name(good), "{good:?}");
+    }
+}
+
+// ---------- distance.json ----------
+#[test]
+fn distance_defaults_and_validates() {
+    let d = tempfile::tempdir().unwrap();
+    assert_eq!(read_max_distance(d.path()), 3.0);
+    assert_eq!(write_max_distance(d.path(), "4.5").unwrap(), 4.5);
+    assert_eq!(read_max_distance(d.path()), 4.5);
+    for bad in ["0.4", "10.1", "abc", "nan", "inf"] {
+        assert!(write_max_distance(d.path(), bad).is_err(), "{bad}");
+    }
+    assert_eq!(read_max_distance(d.path()), 4.5);
+    fs::write(d.path().join("distance.json"), r#"{"max_distance_m": 99}"#).unwrap();
+    assert_eq!(read_max_distance(d.path()), 3.0);
+}
+
+// ---------- faces.json ----------
+fn db_with(d: &std::path::Path, json: &str) -> FaceDb {
+    fs::write(d.join("faces.json"), json).unwrap();
+    FaceDb::open(d).unwrap()
+}
+
+#[test]
+fn identify_uses_the_python_file_format_and_threshold() {
+    let d = tempfile::tempdir().unwrap();
+    let mut db = db_with(d.path(), r#"{"Gülşen": [[1.0, 0.0], [0.6, 0.8]], "Can": [[0.0, 1.0]]}"#);
+    assert_eq!(db.identify(&[1.0, 0.0]).as_deref(), Some("Gülşen"));
+    assert_eq!(db.identify(&[0.0, 1.0]).as_deref(), Some("Can"));
+    assert_eq!(db.identify(&[-1.0, 0.0]), None);
+    assert_eq!(db.identify(&[0.0, -1.0]), None);
+}
+
+#[test]
+fn rename_by_the_other_process_is_seen_without_restart() {
+    let d = tempfile::tempdir().unwrap();
+    let mut db = db_with(d.path(), r#"{"Ali": [[1.0, 0.0]]}"#);
+    fs::write(d.path().join("faces.json"), r#"{"Veli": [[1.0, 0.0]]}"#).unwrap();
+    assert_eq!(db.identify(&[1.0, 0.0]).as_deref(), Some("Veli"));
+}
+
+#[test]
+fn a_broken_file_keeps_the_old_faces() {
+    let d = tempfile::tempdir().unwrap();
+    let mut db = db_with(d.path(), r#"{"Ali": [[1.0, 0.0]]}"#);
+    fs::write(d.path().join("faces.json"), "{yarım").unwrap();
+    assert_eq!(db.identify(&[1.0, 0.0]).as_deref(), Some("Ali"));
+}
+
+#[test]
+fn rename_and_delete_move_photos_and_voice() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    let mut db = db_with(p, r#"{"Ali": [[1.0, 0.0]], "Can": [[0.0, 1.0]]}"#);
+    fs::create_dir_all(p.join("faces/Ali")).unwrap();
+    fs::create_dir_all(p.join("sounds")).unwrap();
+    fs::write(p.join("faces/Ali/1.jpg"), "x").unwrap();
+    fs::write(p.join("sounds/name_Ali.wav"), "x").unwrap();
+    assert!(!db.rename("Ali", "Can").unwrap(), "must not overwrite someone");
+    assert!(db.rename("Ali", "Veli").unwrap());
+    assert!(p.join("faces/Veli/1.jpg").exists() && p.join("sounds/name_Veli.wav").exists());
+    let detail = FaceDb::open(p).unwrap().detail();
+    assert_eq!(
+        detail.to_string(),
+        r#"[{"has_voice":false,"name":"Can","photos":1},{"has_voice":true,"name":"Veli","photos":1}]"#
+    );
+    assert!(db.delete("Veli").unwrap());
+    assert!(!p.join("faces/Veli").exists() && !p.join("sounds/name_Veli.wav").exists());
+    assert!(!db.delete("Veli").unwrap());
+}
+
+#[test]
+fn delete_dotdot_does_not_touch_the_app_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let mut db = db_with(d.path(), "{}");
+    fs::create_dir_all(d.path().join("faces")).unwrap();
+    assert!(db.delete("..").is_err());
+    assert!(d.path().join("faces.json").exists());
+}
+
+// ---------- tracker ----------
+const HAPPY: [f64; 7] = [90.0, 0.0, 0.0, 0.0, 0.0, 0.0, 10.0];
+const SAD: [f64; 7] = [0.0, 100.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+
+fn seen(name: Option<&str>, x: f64, area: f64) -> Seen {
+    Seen { name: name.map(Into::into), bbox: [x, 0.0, 0.1, 0.1], area }
+}
+fn spoken(t: &mut Tracker, now: f64, faces: Vec<Seen>, p: [f64; 7]) -> Vec<String> {
+    let out = t.scan(now, faces, |_| Some(p));
+    t.mark_spoken(&out.pending);
+    out.pending.iter().map(|a| format!("{}:{}", a.name.as_deref().unwrap_or("?"), a.emotion)).collect()
+}
+
+#[test]
+fn an_emotion_is_announced_once_after_two_scans() {
+    let mut t = Tracker::default();
+    assert!(spoken(&mut t, 1.0, vec![seen(Some("Ali"), 0.1, 1.0)], HAPPY).is_empty());
+    assert_eq!(spoken(&mut t, 2.0, vec![seen(Some("Ali"), 0.1, 1.0)], HAPPY), ["Ali:happy"]);
+    assert!(spoken(&mut t, 3.0, vec![seen(Some("Ali"), 0.1, 1.0)], HAPPY).is_empty());
+}
+
+#[test]
+fn an_unspoken_announcement_is_offered_again() {
+    let mut t = Tracker::default();
+    t.scan(1.0, vec![seen(None, 0.1, 1.0)], |_| Some(HAPPY));
+    assert_eq!(t.scan(2.0, vec![seen(None, 0.1, 1.0)], |_| Some(HAPPY)).pending.len(), 1);
+    assert_eq!(t.scan(3.0, vec![seen(None, 0.1, 1.0)], |_| Some(HAPPY)).pending.len(), 1);
+}
+
+#[test]
+fn a_change_is_smoothed_then_announced() {
+    let mut t = Tracker::default();
+    for i in 0..3 {
+        spoken(&mut t, i as f64, vec![seen(Some("Ali"), 0.1, 1.0)], HAPPY);
+    }
+    // EMA after one sad scan: happy 45, sad 50 -> candidate; confirmed on the second.
+    assert!(spoken(&mut t, 3.0, vec![seen(Some("Ali"), 0.1, 1.0)], SAD).is_empty());
+    assert_eq!(spoken(&mut t, 4.0, vec![seen(Some("Ali"), 0.1, 1.0)], SAD), ["Ali:sad"]);
+}
+
+#[test]
+fn only_the_largest_of_two_same_named_faces_keeps_the_name() {
+    let mut t = Tracker::default();
+    let two = || vec![seen(Some("Ali"), 0.1, 1.0), seen(Some("Ali"), 0.5, 9.0)];
+    t.scan(1.0, two(), |_| Some(HAPPY));
+    let out = t.scan(2.0, two(), |_| Some(HAPPY));
+    let names: Vec<_> = out.live.iter().map(|l| l.person.clone()).collect();
+    assert_eq!(names, [None, Some("Ali".to_string())]);
+}
+
+#[test]
+fn a_person_is_forgotten_after_eight_seconds_away() {
+    let mut t = Tracker::default();
+    for i in 0..2 {
+        spoken(&mut t, i as f64, vec![seen(Some("Ali"), 0.1, 1.0)], HAPPY);
+    }
+    assert!(spoken(&mut t, 10.0, vec![seen(Some("Ali"), 0.1, 1.0)], HAPPY).is_empty());
+    assert_eq!(spoken(&mut t, 11.0, vec![seen(Some("Ali"), 0.1, 1.0)], HAPPY), ["Ali:happy"]);
+}
+
+#[test]
+fn weak_emotions_are_not_announced() {
+    let mut t = Tracker::default();
+    let flat = [20.0, 20.0, 20.0, 10.0, 10.0, 10.0, 10.0];
+    for i in 0..4 {
+        assert!(spoken(&mut t, i as f64, vec![seen(None, 0.1, 1.0)], flat).is_empty());
+    }
+}
+
+// ---------- audio ----------
+#[test]
+fn join_trims_silence_and_adds_lead_gap_and_tail() {
+    let clip = |n: usize| {
+        let mut v = vec![0i16; 1000];
+        v.extend(vec![5000; n]);
+        v.extend(vec![0; 1000]);
+        v
+    };
+    let out = join(&[(1000, clip(500)), (1000, clip(300))], 0.8);
+    // lead 800, clip 500+2*40 pad (minus python's one-sample end quirk), gap 150, tail 200
+    assert!((out.len() as i64 - (800 + 580 + 150 + 380 + 200)).abs() <= 2, "{}", out.len());
+    assert!(out[..800].iter().all(|s| s.abs() <= 20) && out[..800].iter().any(|s| *s != 0));
+}
+
+#[test]
+fn join_resamples_to_the_first_rate() {
+    let out = join(&[(1000, vec![5000; 100]), (2000, vec![5000; 200])], 0.0);
+    assert!((out.len() as i64 - (100 + 150 + 100 + 200)).abs() <= 2, "{}", out.len());
+}
+
+// ---------- geometry ----------
+fn dot(w: usize, h: usize, x: usize, y: usize) -> Img {
+    let mut i = Img::new(w, h);
+    i.data[(y * w + x) * 3] = 255;
+    i
+}
+fn brightest(i: &Img) -> (usize, usize) {
+    let p = (0..i.w * i.h).max_by_key(|p| i.data[p * 3]).unwrap();
+    (p % i.w, p / i.w)
+}
+
+#[test]
+fn rotate90_turns_clockwise() {
+    let r = dot(4, 3, 0, 0).rotate90(1);
+    assert_eq!((r.w, r.h, brightest(&r)), (3, 4, (2, 0)));
+    assert_eq!(brightest(&dot(4, 3, 0, 0).rotate90(2)), (3, 2));
+    assert_eq!(brightest(&dot(4, 3, 0, 0).rotate90(3)), (0, 3));
+}
+
+#[test]
+fn halving_averages_like_opencv() {
+    let mut i = Img::new(4, 2);
+    for (p, v) in [0u8, 100, 10, 30, 100, 200, 50, 70].iter().enumerate() {
+        i.data[p * 3] = *v;
+    }
+    let r = i.resize(2, 1);
+    assert_eq!((r.data[0], r.data[3]), (100, 40));
+}
+
+#[test]
+fn warp_with_opencv_rotation_matrix() {
+    // cv2.getRotationMatrix2D((2,2), 90, 1) maps (3,2) to (2,1).
+    let m = rotation_matrix(2.0, 2.0, 90.0);
+    let out = warp(&dot(5, 5, 3, 2), invert(m), 5, 5, Border::Zero);
+    assert_eq!(brightest(&out), (2, 1));
+}
+
+#[test]
+fn similarity_recovers_a_known_transform() {
+    let src = [[0.0, 0.0], [10.0, 0.0], [0.0, 10.0], [10.0, 10.0], [5.0, 3.0]];
+    let dst = src.map(|[x, y]: [f64; 2]| [2.0 * -y + 7.0, 2.0 * x - 1.0]);
+    let m = similarity(&src, &dst);
+    for (a, b) in m.iter().zip([0.0, -2.0, 7.0, 2.0, 0.0, -1.0]) {
+        assert!((a - b).abs() < 1e-9, "{m:?}");
+    }
+}
+
+// ---------- YuNet ----------
+#[test]
+fn yunet_decoding_matches_opencv_formula() {
+    // 32x32 input: strides 8/16/32 give 16/4/1 cells. Put one face in stride-16 cell (col 1, row 0).
+    let mut out = [16usize, 4, 1].map(|n| (vec![0f32; n], vec![0f32; n], vec![0f32; n * 4], vec![0f32; n * 10]));
+    let (cls, obj, bbox, kps) = &mut out[1];
+    cls[1] = 0.81;
+    obj[1] = 1.0;
+    bbox[4..8].copy_from_slice(&[0.5, 0.5, 0.0, 0.0]);
+    kps[10..12].copy_from_slice(&[0.25, 0.5]);
+    let faces = decode_yunet(&out, 32, 32, 0.7);
+    assert_eq!(faces.len(), 1);
+    let f = &faces[0];
+    assert!((f.score - 0.9).abs() < 1e-6);
+    assert_eq!(f.bbox, [16.0, 0.0, 16.0, 16.0]);
+    assert_eq!(f.marks[0], [20.0, 8.0]);
+}
+
+fn face(x: f32, score: f32) -> Face {
+    Face { bbox: [x, 0.0, 100.0, 100.0], marks: [[0.0; 2]; 5], score }
+}
+
+#[test]
+fn nms_keeps_the_best_of_overlapping_faces() {
+    let kept = nms(vec![face(0.0, 0.8), face(5.0, 0.9), face(300.0, 0.7)], 0.3);
+    assert_eq!(kept.iter().map(|f| f.score).collect::<Vec<_>>(), [0.9, 0.7]);
+}
+
+// ---------- upright crop (ported from test_camera_rotation.py) ----------
+fn marks(re: [f32; 2], le: [f32; 2], mouth_y: f32) -> [[f32; 2]; 5] {
+    [re, le, [140.0, 140.0], [125.0, mouth_y], [155.0, mouth_y]]
+}
+
+#[test]
+fn upright_means_eyes_above_mouth() {
+    assert!(is_upright(&marks([120.0, 120.0], [160.0, 120.0], 160.0)));
+    assert!(!is_upright(&marks([120.0, 160.0], [160.0, 160.0], 120.0)));
+}
+
+#[test]
+fn tilted_eyes_become_level() {
+    let mut base = Img::new(300, 300);
+    for y in 139..142 {
+        for x in 120..=180 {
+            base.data[(y * 300 + x) * 3] = 255;
+        }
+    }
+    let m = rotation_matrix(150.0, 150.0, -20.0);
+    let tilted = warp(&base, invert(m), 300, 300, Border::Zero);
+    let at = |x: f64, y: f64| [(m[0] * x + m[1] * y + m[2]) as f32, (m[3] * x + m[4] * y + m[5]) as f32];
+    let f = Face { bbox: [100.0; 4], marks: marks(at(120.0, 140.0), at(180.0, 140.0), 160.0), score: 0.95 };
+    let crop = crop_upright(&tilted, &f, 1.0).unwrap();
+    let ys: Vec<usize> = (0..crop.w * crop.h).filter(|p| crop.data[p * 3] > 180).map(|p| p / crop.w).collect();
+    assert!(ys.len() > 10 && ys.iter().max().unwrap() - ys.iter().min().unwrap() <= 6);
+}
+
+#[test]
+fn an_upside_down_face_is_turned_over() {
+    let mut frame = Img::new(320, 240);
+    frame.data[(70 * 320 + 120) * 3] = 255; // near the top of the box = chin side
+    let f = Face { bbox: [80.0, 60.0, 80.0, 100.0], marks: marks([100.0, 145.0], [140.0, 145.0], 85.0), score: 0.9 };
+    let crop = crop_upright(&frame, &f, 1.0).unwrap();
+    assert!(brightest(&crop).1 > crop.h / 2);
+}
+
+#[test]
+fn a_really_upside_down_head_is_not_flipped_twice() {
+    // Left/right eyes swap places in the image, so the eye angle itself is already 180 degrees.
+    let mut frame = Img::new(320, 240);
+    frame.data[(70 * 320 + 120) * 3] = 255;
+    let f = Face { bbox: [80.0, 60.0, 80.0, 100.0], marks: marks([140.0, 145.0], [100.0, 145.0], 85.0), score: 0.9 };
+    let crop = crop_upright(&frame, &f, 1.0).unwrap();
+    assert!(brightest(&crop).1 > crop.h / 2);
+}
+
+// ---------- ONNX patch ----------
+#[test]
+fn patch_frees_image_size_and_drops_weight_inputs() {
+    fn field(n: u8, body: &[u8]) -> Vec<u8> {
+        [&[n << 3 | 2, body.len() as u8], body].concat()
+    }
+    let value = |name: &str, dims: &[u8]| {
+        let dims: Vec<u8> = dims.iter().flat_map(|d| field(1, &[8, *d])).collect();
+        let tensor = [vec![8, 1], field(2, &dims)].concat();
+        [field(1, name.as_bytes()), field(2, &field(1, &tensor))].concat()
+    };
+    let graph = [
+        field(11, &value("data", &[1, 3, 64, 64])),
+        field(11, &value("w", &[9])),
+        field(12, &value("out", &[1, 64, 4])),
+        field(13, &value("mid", &[1, 64])),
+    ]
+    .concat();
+    let model = [vec![8, 6], field(7, &graph)].concat();
+    let got = patch(&model, "data", true).unwrap();
+    let blank = |name: &str, dims: &[Option<u8>]| {
+        let dims: Vec<u8> = dims
+            .iter()
+            .flat_map(|d| match d {
+                Some(d) => field(1, &[8, *d]),
+                None => field(1, &[]),
+            })
+            .collect();
+        let tensor = [vec![8, 1], field(2, &dims)].concat();
+        [field(1, name.as_bytes()), field(2, &field(1, &tensor))].concat()
+    };
+    let want_graph = [
+        field(11, &blank("data", &[Some(1), Some(3), None, None])),
+        field(12, &blank("out", &[Some(1), None, Some(4)])),
+    ]
+    .concat();
+    assert_eq!(got, [vec![8, 6], field(7, &want_graph)].concat());
+    assert!(patch(&model[..model.len() - 3], "data", true).is_err());
+}
+
+// ---------- phone protocol (commands that touch neither systemd, camera nor Wi-Fi) ----------
+#[test]
+fn protocol_replies_match_the_phone_app() {
+    let d = tempfile::tempdir().unwrap();
+    fs::write(d.path().join("faces.json"), r#"{"Ali": [[1.0, 0.0]]}"#).unwrap();
+    let ask = |line: &str| crate::bt::handle(d.path(), line);
+    assert_eq!(ask("LIST"), r#"OK {"faces":[{"has_voice":false,"name":"Ali","photos":1}]}"#);
+    assert_eq!(ask("distance"), "OK 3.0");
+    assert_eq!(ask("SETDISTANCE 4"), "OK 4.0");
+    assert_eq!(ask("SETDISTANCE 40"), "ERR mesafe 0.5-10.0 m arasında olmalı");
+    assert_eq!(ask("BACKUPS"), "OK []");
+    assert_eq!(ask("ROLLBACK"), "ERR no backups");
+    assert_eq!(ask("ENROLL"), "ERR kullanim: ENROLL <isim>");
+    assert_eq!(ask("RENAME Ali"), "ERR kullanim: RENAME <eski> <yeni>");
+    assert_eq!(ask("NOPE"), "ERR bilinmeyen komut: NOPE");
+}
+
+#[test]
+fn protocol_rejects_path_tricks_before_doing_anything() {
+    let d = tempfile::tempdir().unwrap();
+    fs::create_dir_all(d.path().join("faces")).unwrap();
+    for line in
+        ["DELETE ..", "ENROLL ../x", "ADD_PHOTO ..", "RENAME .. a", "RENAME a ../b", "VOICE ../x", "ROLLBACK .."]
+    {
+        assert!(crate::bt::handle(d.path(), line).starts_with("ERR "), "{line}");
+    }
+    assert!(!d.path().join("backups").exists(), "nothing may run for a bad name");
+}
+
+#[test]
+fn restoring_a_backup_brings_back_faces_and_photos() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    fs::write(p.join("faces.json"), "{}").unwrap();
+    fs::create_dir_all(p.join("faces/Ali")).unwrap();
+    fs::write(p.join("faces/Ali/1.jpg"), "eski").unwrap();
+    let name = crate::mgmt::backup(p).unwrap();
+    fs::write(p.join("faces.json"), "bozuk").unwrap();
+    fs::remove_dir_all(p.join("faces/Ali")).unwrap();
+    fs::create_dir_all(p.join("faces/Yeni")).unwrap();
+    crate::mgmt::restore(p, &name).unwrap();
+    assert_eq!(fs::read_to_string(p.join("faces.json")).unwrap(), "{}");
+    assert_eq!(fs::read_to_string(p.join("faces/Ali/1.jpg")).unwrap(), "eski");
+    assert!(!p.join("faces/Yeni").exists());
+}
+
+// ---------- HTTP ----------
+#[test]
+fn photo_urls_cannot_leave_the_faces_folder() {
+    use crate::stream::photo_target;
+    let d = tempfile::tempdir().unwrap();
+    let ok = photo_target(d.path(), "/faces/G%C3%BCl%C5%9Fen/1.jpg").unwrap();
+    assert_eq!((ok.0.as_str(), ok.1.as_deref()), ("Gülşen", Some("1.jpg")));
+    assert_eq!(photo_target(d.path(), "/faces/Ali").unwrap().1, None);
+    for bad in [
+        "/faces/..",
+        "/faces/%2e%2e/faces.json",
+        "/faces/Ali/..%2f..%2fx.jpg",
+        "/faces/Ali/x.png",
+        "/faces",
+        "/faces/a/b/c.jpg",
+    ] {
+        assert!(photo_target(d.path(), bad).is_none(), "{bad}");
+    }
+}
+
+#[test]
+fn stream_boxes_get_the_label_of_the_best_matching_scan() {
+    use crate::stream::match_labels;
+    let a = [0.1, 0.1, 0.2, 0.2];
+    let b = [0.6, 0.1, 0.2, 0.2];
+    assert_eq!(match_labels(&[b, a, [0.0, 0.8, 0.1, 0.1]], &[a, b]), [Some(1), Some(0), None]);
+    // one label is never used twice
+    assert_eq!(match_labels(&[[0.12, 0.1, 0.2, 0.2], a], &[a]), [None, Some(0)]);
+}
+
+// ---------- voice ----------
+#[test]
+fn new_voices_are_quieter_and_start_with_silence() {
+    assert_eq!(crate::tts::post_process(10, &[1000, -1000]), [0, 0, 0, 0, 600, -600]);
+}

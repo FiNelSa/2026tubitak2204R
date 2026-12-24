@@ -1,0 +1,16 @@
+[Unit]
+Description=Bluetooth face management server (Rust)
+After=bluetooth.service
+Requires=bluetooth.service
+PartOf=bluetooth.service
+
+[Service]
+User=pi
+WorkingDirectory=/home/pi/app
+ExecStart=/home/pi/app-rust/bin/emo bt
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

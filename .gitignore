@@ -1,0 +1,8 @@
+target/
+*.onnx
+sounds/
+faces/
+faces.json
+backups/
+distance.json
+dist/
