@@ -8,13 +8,14 @@ Python services on the Pi. The Android app is unchanged and works with either ve
 On the Pi, with the [Python repo](https://github.com/FiNelSa/2026tubitak2204) in `~/app`:
 
 ```bash
-bash ~/app/update.sh rust     # newest release from this repo
+bash ~/app/update.sh rust     # newest build of this repo's main branch
 bash ~/app/update.sh python   # Python version
 bash ~/app/update.sh          # asks; without a terminal it keeps the current one
 ```
 
 Both versions share the data in `~/app` (`faces.json`, `faces/`, `sounds/`, `backups/`,
-`distance.json`), so switching loses nothing. The phone app (APK) is attached to each release.
+`distance.json`), so switching loses nothing. The phone app (APK) is
+attached to the versioned releases.
 
 ## Develop
 
@@ -22,8 +23,10 @@ From the PC, in this folder. The Pi builds the program, so the PC needs no Rust:
 
 ```bash
 bash dev.sh install      # copy to the Pi, build, install, restart if Rust is active
-bash dev.sh package      # also fetch emo-pi4-arm64.tar.gz and its checksum into dist/ for a release
 ```
+
+To ship a change, push it to `main`. GitHub tests and builds it (`.github/workflows/build.yml`), and
+`update.sh rust` installs it once the build is green. A failed build leaves the previous one in place.
 
 On the Pi, from `~/app`: `~/app-rust/bin/emo` lists the commands. Logs: `journalctl -u emo -f`.
 

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Run on the Pi: builds the program and puts it in ~/app-rust/bin. Everything stays inside ~/app-rust.
+# Run on the Pi (or by GitHub Actions): builds the program and puts it in ~/app-rust/bin. Everything stays inside ~/app-rust.
 # It does not change the running services.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -8,10 +8,12 @@ ORT=1.31.1
 ORT_SHA=5317505e2da99be65f8e2775ba3c2afd6d2961fd78aba1bd8f56159f48820c78
 mkdir -p "$ROOT/bin"
 
-export RUSTUP_HOME="$ROOT/.rustup" CARGO_HOME="$ROOT/.cargo"
-export PATH="$CARGO_HOME/bin:$PATH"
 if ! command -v cargo >/dev/null; then
-  curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path
+  export RUSTUP_HOME="$ROOT/.rustup" CARGO_HOME="$ROOT/.cargo"
+  export PATH="$CARGO_HOME/bin:$PATH"
+  if ! command -v cargo >/dev/null; then
+    curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path
+  fi
 fi
 
 if [ ! -f "$ROOT/bin/onnxruntime-LICENSE" ]; then
@@ -34,8 +36,9 @@ cp target/release/emo "$ROOT/bin/emo.new"
 mv "$ROOT/bin/emo.new" "$ROOT/bin/emo"
 rm -rf "$ROOT/bin/systemd"
 cp -r systemd "$ROOT/bin/"
+echo "${EMO_VERSION:-local}" > "$ROOT/bin/VERSION"
 echo "Installed $ROOT/bin/emo"
-if systemctl cat emo | grep -q app-rust; then
+if systemctl cat emo 2>/dev/null | grep -q app-rust; then
   sudo systemctl restart emo bt_server
   echo "Services restarted."
 else

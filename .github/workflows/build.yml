@@ -1,0 +1,40 @@
+# Every push to main is tested, built and published as the "latest-build" release,
+# which is what `bash ~/app/update.sh rust` installs on the Pi.
+name: build
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: latest-build
+  cancel-in-progress: true
+
+jobs:
+  pi:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test and build on the Pi's Debian version
+        run: |
+          mkdir out
+          docker run --rm -e HOME=/src/out -e EMO_VERSION="$GITHUB_SHA" -v "$PWD:/src" -w /src rust:bookworm \
+            bash -c 'cargo test --release --locked && bash install.sh'
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: emo-pi4-arm64.tar.gz
+        run: |
+          tar czf "$NAME" -C out/app-rust/bin .
+          sha256sum "$NAME" > "$NAME.sha256"
+          if gh release view latest-build >/dev/null 2>&1; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/latest-build" -f sha="$GITHUB_SHA" -F force=true
+          else
+            gh release create latest-build --prerelease --target "$GITHUB_SHA" --title "Latest build from main" \
+              --notes "Replaced automatically on every push to main. Install on the Pi with: bash ~/app/update.sh rust"
+          fi
+          gh release upload latest-build "$NAME" "$NAME.sha256" --clobber
