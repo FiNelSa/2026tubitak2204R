@@ -1,4 +1,5 @@
 //! Sosyal Gözlük: finds faces, recognises people and says their mood in Turkish.
+mod approach;
 mod audio;
 mod bt;
 mod camera;
@@ -19,6 +20,7 @@ mod vision;
 mod wifi;
 
 use anyhow::{Context, Result, bail};
+use approach::{Spot, Walks};
 use config::*;
 use img::Img;
 use models::{Detector, EmotionModel, Enroller, Recognizer};
@@ -91,8 +93,11 @@ fn detect(base: &Path) -> Result<()> {
         }
     });
 
+    let home = base.to_path_buf();
+    std::thread::spawn(move || tts::add_missing(&home));
+
     let mut speaker = audio::Speaker::new(base);
-    let mut tracker = Tracker::default();
+    let (mut tracker, mut walks) = (Tracker::default(), Walks::default());
     println!("Hazır. Kamera akışı: http://<pi-ip>:{STREAM_PORT}/stream");
     speaker.say_blocking("hazir");
 
@@ -104,12 +109,14 @@ fn detect(base: &Path) -> Result<()> {
             std::process::exit(1); // systemd starts it again
         };
         seq = n;
-        let scan = scan(base, &jpeg, &mut finder, &mut recognizer, &mut emotion, &mut db, &mut tracker, clock.elapsed().as_secs_f64());
+        let now = clock.elapsed().as_secs_f64();
+        let scan =
+            scan(base, &jpeg, &mut finder, &mut recognizer, &mut emotion, &mut db, &mut tracker, &mut walks, now);
         match scan {
             Ok((scan, largest)) => {
                 shared.set_labels(scan.live, finder.angle);
                 shared.set_mood(largest);
-                announce(&mut speaker, &mut tracker, &scan.pending);
+                announce(&mut speaker, &mut tracker, scan.pending);
             }
             Err(e) => println!("analiz hatası: {e:#}"),
         }
@@ -134,18 +141,19 @@ fn scan(
     emotion: &mut EmotionModel,
     db: &mut store::FaceDb,
     tracker: &mut Tracker,
+    walks: &mut Walks,
     now: f64,
 ) -> Result<(tracker::Scan, Option<tracker::Probs>)> {
     let start = Instant::now();
     let frame = Img::decode(jpeg, None)?;
     let before = finder.angle;
-    let mut found = finder.find(&frame)?;
+    let found = finder.find(&frame)?;
     if finder.angle != before {
         println!("Kamera açısı: {}°", finder.angle);
     }
     let max = distance::read_max_distance(base);
     let metres = |f: &vision::Found| FOCAL_PX * FACE_WIDTH_M / f.width;
-    found.retain(|f| metres(f) <= max);
+    let (mut found, far): (Vec<_>, Vec<_>) = found.into_iter().partition(|f| metres(f) <= max);
     found.sort_by(|a, b| a.bbox[0].total_cmp(&b.bbox[0]));
 
     // Two models with two threads each: together they use the Pi's four cores.
@@ -155,10 +163,16 @@ fn scan(
         (moods.join().unwrap(), who)
     });
     let moods: Vec<_> = moods.into_iter().map(|m| m.inspect_err(|e| println!("duygu hatası: {e:#}")).ok()).collect();
-    let mut seen = vec![];
-    for (f, v) in found.iter().zip(who?) {
-        seen.push(Seen { name: db.identify(&v), bbox: f.bbox, area: f.area });
-    }
+    let names: Vec<_> = who?.iter().map(|v| db.identify(v)).collect();
+    // Those beyond the limit are not announced, but where they were tells later that they are coming.
+    let spot = |f: &vision::Found, name| {
+        let [x, y, w, h] = f.bbox;
+        Spot { name, x: x + w / 2.0, y: y + h / 2.0, metres: metres(f) }
+    };
+    let near = found.iter().zip(&names).map(|(f, n)| spot(f, n.clone()));
+    let approaches = walks.update(now, near.chain(far.iter().map(|f| spot(f, None))).collect());
+    let seen = found.iter().zip(names).zip(approaches);
+    let seen = seen.map(|((f, name), approach)| Seen { name, bbox: f.bbox, area: f.area, approach }).collect();
     let scan = tracker.scan(now, seen, |i| moods[i]);
     let largest = (0..found.len()).max_by(|a, b| found[*a].area.total_cmp(&found[*b].area));
     for l in &scan.live {
@@ -168,10 +182,14 @@ fn scan(
     Ok((scan, largest.and_then(|i| moods[i])))
 }
 
-fn announce(speaker: &mut audio::Speaker, tracker: &mut Tracker, pending: &[tracker::Announcement]) {
-    let words = sentence(pending, |w| speaker.has(w));
+fn announce(speaker: &mut audio::Speaker, tracker: &mut Tracker, pending: Vec<tracker::Announcement>) {
+    // While "geliyor" is not downloaded yet, go on with the moods.
+    let mute = !speaker.has("geliyor");
+    let (skip, pending): (Vec<_>, Vec<_>) = pending.into_iter().partition(|a| a.coming && mute);
+    tracker.mark_spoken(&skip);
+    let words = sentence(&pending, |w| speaker.has(w));
     if !words.is_empty() && speaker.speak(&words) {
-        tracker.mark_spoken(pending);
+        tracker.mark_spoken(&pending);
     }
 }
 
@@ -179,9 +197,10 @@ fn announce(speaker: &mut audio::Speaker, tracker: &mut Tracker, pending: &[trac
 fn sentence(pending: &[tracker::Announcement], has: impl Fn(&str) -> bool) -> Vec<String> {
     let mut words = vec![];
     for a in pending {
-        let who = a.name.as_ref().map_or("bilinmiyor".into(), |n| format!("name_{n}"));
+        let unknown = if a.coming { "biri" } else { "bilinmiyor" };
+        let who = a.name.as_ref().map_or(unknown.into(), |n| format!("name_{n}"));
         words.extend([who].into_iter().filter(|w| has(w)));
-        words.extend(a.emotion.map(String::from));
+        words.extend(a.emotion.or(a.coming.then_some("geliyor")).map(String::from));
     }
     words
 }
@@ -193,11 +212,11 @@ fn replay(base: &Path, paths: &[String]) -> Result<()> {
     let mut recognizer = Recognizer::load(&env, base, THREADS)?;
     let mut emotion = EmotionModel::load(&env, THREADS)?;
     let mut db = store::FaceDb::open(base)?;
-    let (mut tracker, mut last) = (Tracker::default(), f64::MIN);
+    let (mut tracker, mut walks, mut last) = (Tracker::default(), Walks::default(), f64::MIN);
     for (i, path) in paths.iter().enumerate() {
         let (jpeg, now) = (std::fs::read(path)?, i as f64 * PERIOD);
         let (scan, _) =
-            scan(base, &jpeg, &mut finder, &mut recognizer, &mut emotion, &mut db, &mut tracker, now)?;
+            scan(base, &jpeg, &mut finder, &mut recognizer, &mut emotion, &mut db, &mut tracker, &mut walks, now)?;
         let words = sentence(&scan.pending, |_| true);
         if !words.is_empty() && now - last >= SPEAK_GAP {
             println!("SÖYLENİR {i}: {}", words.join(" "));

@@ -12,7 +12,7 @@ use std::process::Command;
 use std::time::Duration;
 
 /// Change the text here if a word is pronounced badly.
-const PHRASES: [(&str, &str); 10] = [
+const PHRASES: [(&str, &str); 12] = [
     ("happy", "mutlu"),
     ("sad", "üzgün"),
     ("angry", "kızgın"),
@@ -23,6 +23,8 @@ const PHRASES: [(&str, &str); 10] = [
     ("hazir", "Hazır"),
     ("kapaniyor", "Kapanıyor"),
     ("bilinmiyor", "Bilinmiyor"),
+    ("biri", "Biri"),
+    ("geliyor", "geliyor"),
 ];
 
 fn require_online() -> Result<()> {
@@ -77,7 +79,10 @@ fn synth(text: &str, path: &Path) -> Result<()> {
     })?;
     let audio = nanomp3::decode_all::<i16>(&mp3);
     ensure!(!audio.samples.is_empty(), "ses servisi boş yanıt verdi");
-    write_wav(path, audio.sample_rate, &post_process(audio.sample_rate, &audio.samples))
+    // The detector may be looking for this file: it must never see half of it.
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    write_wav(&tmp, audio.sample_rate, &post_process(audio.sample_rate, &audio.samples))?;
+    Ok(std::fs::rename(tmp, path)?)
 }
 
 /// Writes sounds/name_<name>.wav and returns the message shown in the phone app.
@@ -87,6 +92,21 @@ pub fn synth_name(base: &Path, name: &str) -> Result<String> {
     std::fs::create_dir_all(&dir)?;
     synth(name, &dir.join(format!("name_{name}.wav")))?;
     Ok(format!("voice ready -> sounds/name_{name}.wav"))
+}
+
+/// Creates the phrases that an update added. Without Wi-Fi it tries again every minute.
+pub fn add_missing(base: &Path) {
+    let dir = base.join("sounds");
+    let _ = std::fs::create_dir_all(&dir);
+    for (key, text) in PHRASES {
+        let path = dir.join(format!("{key}.wav"));
+        while !path.exists() {
+            match require_online().and_then(|_| synth(text, &path)) {
+                Ok(()) => println!("Yeni ses: {text}"),
+                Err(_) => std::thread::sleep(Duration::from_secs(60)),
+            }
+        }
+    }
 }
 
 /// Creates every phrase plus the name of each person in faces/.

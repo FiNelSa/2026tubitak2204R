@@ -1,11 +1,12 @@
 //! Behaviour tests for everything that needs no camera, model or radio.
+use crate::approach::{Approach, Spot, Walks};
 use crate::audio::join;
 use crate::distance::{read_max_distance, write_max_distance};
 use crate::img::{Border, Img, invert, rotation_matrix, similarity, warp};
 use crate::models::{Face, decode_yunet, nms};
 use crate::onnx_patch::patch;
 use crate::store::{FaceDb, valid_name};
-use crate::tracker::{Seen, Tracker};
+use crate::tracker::{Announcement, Seen, Tracker};
 use crate::vision::{Pose, View, crop_face};
 use std::fs;
 
@@ -104,12 +105,13 @@ const FLAT: [f64; 7] = [20.0, 20.0, 20.0, 10.0, 10.0, 10.0, 10.0];
 const SAD: [f64; 7] = [0.0, 100.0, 0.0, 0.0, 0.0, 0.0, 0.0];
 
 fn seen(name: Option<&str>, x: f64, area: f64) -> Seen {
-    Seen { name: name.map(Into::into), bbox: [x, 0.0, 0.1, 0.1], area }
+    Seen { name: name.map(Into::into), bbox: [x, 0.0, 0.1, 0.1], area, approach: Approach::No }
 }
 fn spoken(t: &mut Tracker, now: f64, faces: Vec<Seen>, p: [f64; 7]) -> Vec<String> {
     let out = t.scan(now, faces, |_| Some(p));
     t.mark_spoken(&out.pending);
-    out.pending.iter().map(|a| format!("{}:{}", a.name.as_deref().unwrap_or("?"), a.emotion.unwrap_or("-"))).collect()
+    let what = |a: &Announcement| if a.coming { "coming" } else { a.emotion.unwrap_or("-") };
+    out.pending.iter().map(|a| format!("{}:{}", a.name.as_deref().unwrap_or("?"), what(a))).collect()
 }
 
 #[test]
@@ -207,6 +209,118 @@ fn someone_already_announced_is_not_repeated_when_the_mood_gets_unsure() {
         said.extend(spoken(&mut t, i as f64, vec![seen(Some("Ali"), 0.1, 1.0)], p));
     }
     assert_eq!(said, ["Ali:happy"]);
+}
+
+// ---------- somebody is coming ----------
+const SCAN: f64 = 0.6;
+
+/// In which scan (from 0) one person at these distances is first seen to be coming.
+fn coming_at(metres: &[f64]) -> Option<usize> {
+    let mut walks = Walks::default();
+    metres.iter().enumerate().position(|(i, m)| {
+        let spot = Spot { name: None, x: 0.5, y: 0.5, metres: *m };
+        walks.update(i as f64 * SCAN, vec![spot]) == [Approach::Yes]
+    })
+}
+
+#[test]
+fn walks_recorded_on_the_glasses_are_noticed_on_the_way() {
+    for (metres, scan) in [
+        (&[3.8, 2.7, 2.4][..], 2),
+        (&[2.8, 2.4, 2.2], 2),
+        (&[3.5, 2.5, 2.0], 2),
+        (&[3.0, 2.5, 2.2, 1.9, 1.6], 2),
+        (&[2.9, 2.2, 2.1, 1.9, 1.8, 1.5], 2),
+        (&[2.9, 2.8, 2.2, 1.9, 1.6], 2),
+        (&[3.8, 2.8, 2.7, 2.5, 2.2, 1.9], 2),
+        (&[2.2, 1.9, 1.8, 1.6], 3),
+        (&[2.2, 2.0, 1.9, 1.9, 1.6], 4),
+    ] {
+        assert_eq!(coming_at(metres), Some(scan), "{metres:?}");
+    }
+}
+
+#[test]
+fn standing_wobbling_leaving_or_being_close_is_not_coming() {
+    for metres in [
+        &[2.0; 12][..],
+        &[3.5, 3.4, 3.5, 3.6, 3.4, 3.5, 3.4, 3.5],
+        &[1.4, 2.1, 1.8, 2.1],
+        &[1.5, 2.0, 2.5, 3.0, 3.5],
+        &[0.5, 0.3, 0.5, 0.5, 0.6, 0.4, 0.6],
+        &[1.3, 1.1, 0.8, 0.6], // leaning in during a talk
+        &[4.0, 3.2, 3.2, 3.2], // one bad measurement
+    ] {
+        assert_eq!(coming_at(metres), None, "{metres:?}");
+    }
+}
+
+#[test]
+fn a_missed_scan_or_a_late_name_does_not_hide_that_someone_is_coming() {
+    let mut walks = Walks::default();
+    let mut at = |t: f64, name: Option<&str>, metres| {
+        walks.update(t, vec![Spot { name: name.map(Into::into), x: 0.5, y: 0.5, metres }])[0]
+    };
+    at(0.0, None, 4.0);
+    at(1.2, None, 3.0);
+    assert_eq!(at(1.8, Some("Ali"), 2.4), Approach::Yes);
+    // Another person in the same place starts from the beginning.
+    assert_eq!(at(2.4, Some("Can"), 1.8), Approach::No);
+}
+
+#[test]
+fn only_the_one_who_walks_is_coming_even_when_the_head_turns() {
+    let mut walks = Walks::default();
+    let mut last = vec![];
+    for (i, walker) in [3.6, 3.0, 2.4, 1.8].into_iter().enumerate() {
+        let turn = i as f64 * 0.15;
+        let spot = |x: f64, metres| Spot { name: None, x: x + turn, y: 0.5, metres };
+        last = walks.update(i as f64 * SCAN, vec![spot(0.1, 1.5), spot(0.3, walker)]);
+    }
+    assert_eq!(last, [Approach::No, Approach::Yes]);
+}
+
+fn walk(t: &mut Tracker, steps: &[(Option<&str>, Approach)]) -> Vec<String> {
+    let at = |(name, approach): &(Option<&str>, Approach)| Seen { approach: *approach, ..seen(*name, 0.1, 1.0) };
+    steps.iter().enumerate().map(|(i, s)| spoken(t, i as f64, vec![at(s)], HAPPY).join(" ")).collect()
+}
+
+#[test]
+fn coming_is_said_once_and_before_the_mood() {
+    use Approach::{Maybe, No, Yes};
+    let ali = Some("Ali");
+    let said = walk(&mut Tracker::default(), &[(ali, No), (ali, Maybe), (ali, Yes), (ali, Yes), (ali, No), (ali, Yes)]);
+    assert_eq!(said, ["", "", "Ali:coming", "Ali:happy", "", ""]);
+    // Whoever only took one step gets the mood a scan later.
+    assert_eq!(walk(&mut Tracker::default(), &[(ali, No), (ali, Maybe), (ali, No)]), ["", "", "Ali:happy"]);
+}
+
+#[test]
+fn coming_does_not_repeat_a_mood_that_was_already_said() {
+    use Approach::{Maybe, No, Yes};
+    let ali = Some("Ali");
+    let said = walk(&mut Tracker::default(), &[(ali, No), (ali, No), (ali, Maybe), (ali, Yes), (ali, No), (ali, No)]);
+    assert_eq!(said, ["", "Ali:happy", "", "Ali:coming", "", ""]);
+}
+
+#[test]
+fn someone_coming_who_stays_unknown_is_said_after_four_scans() {
+    use Approach::{Maybe, No, Yes};
+    let said = walk(&mut Tracker::default(), &[(None, No), (None, Maybe), (None, Yes), (None, Yes), (None, Yes)]);
+    assert_eq!(said, ["", "", "", "?:coming", "?:happy"]);
+    // A name that shows up on the way needs its second scan, then it is used.
+    let ali = Some("Ali");
+    let said = walk(&mut Tracker::default(), &[(None, No), (None, Maybe), (ali, Yes), (ali, Yes)]);
+    assert_eq!(said, ["", "", "", "Ali:coming"]);
+}
+
+#[test]
+fn the_sentence_starts_with_who_is_coming() {
+    let mut t = Tracker::default();
+    let faces = || vec![seen(Some("Can"), 0.1, 1.0), Seen { approach: Approach::Yes, ..seen(Some("Semih"), 0.6, 1.0) }];
+    t.scan(0.0, faces(), |_| Some(HAPPY));
+    let pending = t.scan(1.0, faces(), |_| Some(HAPPY)).pending;
+    assert_eq!(crate::sentence(&pending, |_| true), ["name_Semih", "geliyor", "name_Can", "happy"]);
 }
 
 // ---------- audio ----------

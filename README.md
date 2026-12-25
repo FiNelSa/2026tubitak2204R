@@ -1,7 +1,7 @@
 # Sosyal Gözlük (Raspberry Pi 4)
 
-Finds faces with the camera, recognises people, and says their mood in Turkish. The phone app is in
-[`android/`](android).
+Finds faces with the camera, recognises people, and says in Turkish what their mood is and when somebody
+is coming ("Semih geliyor"). The phone app is in [`android/`](android).
 
 ## Install or update
 
@@ -66,6 +66,7 @@ too.
 | `camera.rs`, `img.rs` | newest camera frame; JPEG, resize, rotate |
 | `models.rs`, `onnx_patch.rs` | YuNet, SFace and HSEmotion on ONNX Runtime |
 | `vision.rs` | find faces at any rotation and turn them upright |
+| `approach.rs` | noticing who is coming closer |
 | `tracker.rs` | smoothing and deciding what to say |
 | `audio.rs`, `tts.rs` | playing and creating voice files |
 | `moodtest.rs` | measuring how often the mood is right |
@@ -92,8 +93,15 @@ too.
 - Enrolling keeps only photos with exactly one face and tries again for the others.
 - A scan with one face takes about 0.5 s, and a mood needs two scans before it is spoken. Below 50%
   confidence no mood is spoken (`MIN_CONF`); after four such scans the glasses say only who is there.
+- "Semih geliyor" is said once when somebody comes at least 0.5 m closer within a few scans, starting at
+  least 1.5 m away (`COMING_DROP`, `COMING_FROM`). It comes before the mood. Whoever is still unknown
+  after four scans is "Biri geliyor". It is said again only after the person was out of view for 8 s.
+- The camera only sees that the distance shrinks. Walking up to somebody who stands still therefore also
+  counts as coming.
 - `emo replay <jpg>...` treats pictures as camera frames and prints what would be said.
-- Unknown people are announced as "Bilinmiyor" once `sounds/bilinmiyor.wav` exists (`emo gen-voices`).
+- Unknown people are announced as "Bilinmiyor".
+- Phrases without a recording in `sounds/`, for example after an update, are created as soon as there is
+  Wi-Fi.
 
 ## How accurate are the moods?
 

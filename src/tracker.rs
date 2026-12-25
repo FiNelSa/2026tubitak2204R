@@ -1,4 +1,5 @@
 //! Per-person state across scans: smooths emotions and decides what is worth saying.
+use crate::approach::Approach;
 use crate::config::{CLEAR_AFTER, CONFIRM_N, EMA_ALPHA, MIN_CONF, UNSURE_N};
 use std::collections::HashMap;
 
@@ -11,6 +12,7 @@ pub struct Seen {
     pub name: Option<String>,
     pub bbox: [f64; 4],
     pub area: f64,
+    pub approach: Approach,
 }
 
 /// Label for the camera stream. `person` stays None until the name is confirmed.
@@ -28,6 +30,8 @@ pub struct Announcement {
     pub name: Option<String>,
     /// None while the mood is unsure: then only the person is announced.
     pub emotion: Option<&'static str>,
+    /// Says that the person is coming instead of the mood.
+    pub coming: bool,
 }
 
 pub struct Scan {
@@ -43,6 +47,7 @@ struct Identity {
     name_n: u32,
     seen_n: u32,
     last_spoken: Option<(Option<String>, Option<&'static str>)>,
+    coming_spoken: bool,
     last_seen: f64,
     last_scan: u64,
 }
@@ -101,22 +106,29 @@ impl Tracker {
 
             // A recognised name still needs a second scan; do not call this person unknown meanwhile.
             let settled = person.is_some() || !recognised;
+            // Say first that somebody is coming: a mood now would leave no time for it. Those still
+            // unknown get some more scans, because from afar everybody is unknown at first.
+            let wait = s.approach != Approach::No && !p.coming_spoken;
+            if wait && s.approach == Approach::Yes && (person.is_some() || !recognised && p.seen_n >= UNSURE_N) {
+                out.pending.push(Announcement { key: key.clone(), name: person.clone(), emotion: None, coming: true });
+            }
             if ema[t] < MIN_CONF {
                 (p.candidate, p.candidate_n) = (None, 0);
                 // Nobody is left out: without a sure mood, at least say who is there, once.
                 let new = p.last_spoken.as_ref().is_none_or(|(name, _)| person.is_some() && *name != person);
-                if p.seen_n >= UNSURE_N && new && settled {
-                    out.pending.push(Announcement { key, name: person, emotion: None });
+                if p.seen_n >= UNSURE_N && new && settled && !wait {
+                    out.pending.push(Announcement { key, name: person, emotion: None, coming: false });
                 }
                 continue;
             }
             p.candidate_n = if p.candidate == Some(t) { p.candidate_n + 1 } else { 1 };
             p.candidate = Some(t);
             let changed = p.last_spoken.as_ref() != Some(&(person.clone(), Some(emotion)));
-            if p.candidate_n >= CONFIRM_N && changed && settled {
-                out.pending.push(Announcement { key, name: person, emotion: Some(emotion) });
+            if p.candidate_n >= CONFIRM_N && changed && settled && !wait {
+                out.pending.push(Announcement { key, name: person, emotion: Some(emotion), coming: false });
             }
         }
+        out.pending.sort_by_key(|a| !a.coming); // the most urgent first
         out
     }
 
@@ -124,7 +136,13 @@ impl Tracker {
     pub fn mark_spoken(&mut self, said: &[Announcement]) {
         for a in said {
             if let Some(p) = self.people.get_mut(&a.key) {
-                p.last_spoken = Some((a.name.clone(), a.emotion));
+                let said = (a.name.clone(), a.emotion);
+                if a.coming {
+                    p.coming_spoken = true;
+                    p.last_spoken.get_or_insert(said); // a mood said earlier is not news again
+                } else {
+                    p.last_spoken = Some(said);
+                }
             }
         }
     }
