@@ -1,7 +1,8 @@
 # Sosyal Gözlük (Raspberry Pi 4)
 
-Finds faces with the camera, recognises people, and says in Turkish what their mood is and when somebody
-is coming ("Semih geliyor"). The phone app is in [`android/`](android).
+Finds faces with the camera, recognises people, and says in Turkish what their mood is, which hand sign
+they make ("Semih el sallıyor") and when somebody is coming ("Semih geliyor"). The phone app is in
+[`android/`](android).
 
 ## Install or update
 
@@ -67,6 +68,7 @@ too.
 | `models.rs`, `onnx_patch.rs` | YuNet, SFace and HSEmotion on ONNX Runtime |
 | `vision.rs` | find faces at any rotation and turn them upright |
 | `approach.rs` | noticing who is coming closer |
+| `hands.rs` | hand signs: finding hands near a face and reading them |
 | `tracker.rs` | smoothing and deciding what to say |
 | `audio.rs`, `tts.rs` | playing and creating voice files |
 | `moodtest.rs` | measuring how often the mood is right |
@@ -102,6 +104,35 @@ too.
 - Unknown people are announced as "Bilinmiyor".
 - Phrases without a recording in `sounds/`, for example after an update, are created as soon as there is
   Wi-Fi.
+
+## Hand signs
+
+| Sign | Said |
+|---|---|
+| open hand raised next to the face | el sallıyor |
+| OK sign | tamam diyor |
+| hand on the chin | düşünüyor |
+| hand over the mouth | ağzını kapatıyor |
+| hands over the eyes or the whole face | yüzünü kapatıyor |
+| finger on the lips | sus diyor |
+
+MediaPipe's two hand models (from OpenCV's model zoo, Apache 2.0, downloaded once) find hands around each
+face and mark 21 points on them; the rules in `hands.rs` turn the points into a sign.
+
+- A sign must be seen in two scans. It is said before the mood, once, and again only after 5 s without it.
+- A raised open hand counts as waving even when it is held still.
+- No mood is read while a hand covers the mouth or the face.
+- Whoever covers the whole face is not found as a face any more, so the glasses look for the hands where the
+  face was a moment ago.
+- Without the models (no Wi-Fi at the first start) everything else works; restart with Wi-Fi to get them.
+- With somebody in view this costs 9% more processor time, about 25% while hands are up, and nothing while
+  nobody is there.
+
+Measured on 25 December 2026 with small photos from an image search. The rules were set on about 380 of
+them. On 83 others the program read 44 of 56 signs (79%) and was wrong about 3 of 27 people who made none,
+all three brushing their teeth ("düşünüyor"). Finger on the lips (8 of 8), hand over the mouth (9 of 10) and
+OK (11 of 12) are reliable, waving is good (8 of 10); hand on the chin (5 of 9) and covered faces (3 of 7) are
+hard. These were posed photos, not people in front of the glasses.
 
 ## How accurate are the moods?
 

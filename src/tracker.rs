@@ -1,6 +1,7 @@
 //! Per-person state across scans: smooths emotions and decides what is worth saying.
 use crate::approach::Approach;
-use crate::config::{CLEAR_AFTER, CONFIRM_N, EMA_ALPHA, MIN_CONF, UNSURE_N};
+use crate::config::{CLEAR_AFTER, CONFIRM_N, EMA_ALPHA, MIN_CONF, SIGN_AGAIN, SIGN_WAIT, UNSURE_N};
+use crate::hands::Sign;
 use std::collections::HashMap;
 
 pub const EMOTIONS: [&str; 7] = ["happy", "sad", "angry", "surprise", "fear", "disgust", "neutral"];
@@ -13,6 +14,7 @@ pub struct Seen {
     pub bbox: [f64; 4],
     pub area: f64,
     pub approach: Approach,
+    pub sign: Option<Sign>,
 }
 
 /// Label for the camera stream. `person` stays None until the name is confirmed.
@@ -20,18 +22,37 @@ pub struct Seen {
 pub struct Live {
     pub bbox: [f64; 4],
     pub person: Option<String>,
-    pub emotion: &'static str,
+    /// None until a mood could be read.
+    pub emotion: Option<&'static str>,
+    pub sign: Option<Sign>,
     pub key: String,
     pub conf: f64,
+}
+
+/// What is worth saying about a person, the most urgent first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum News {
+    Coming,
+    Sign(Sign),
+    /// None while the mood is unsure: then only the person is announced.
+    Mood(Option<&'static str>),
+}
+
+impl News {
+    /// The sound file that says it.
+    pub fn sound(self) -> Option<&'static str> {
+        match self {
+            News::Coming => Some("geliyor"),
+            News::Sign(sign) => Some(sign.sound()),
+            News::Mood(emotion) => emotion,
+        }
+    }
 }
 
 pub struct Announcement {
     key: String,
     pub name: Option<String>,
-    /// None while the mood is unsure: then only the person is announced.
-    pub emotion: Option<&'static str>,
-    /// Says that the person is coming instead of the mood.
-    pub coming: bool,
+    pub news: News,
 }
 
 pub struct Scan {
@@ -48,6 +69,11 @@ struct Identity {
     seen_n: u32,
     last_spoken: Option<(Option<String>, Option<&'static str>)>,
     coming_spoken: bool,
+    sign: Option<Sign>,
+    sign_n: u32,
+    /// A sign that is sure but was not said yet, and the one said last; each with when it was seen last.
+    sign_due: Option<(Sign, f64)>,
+    sign_spoken: Option<(Sign, f64)>,
     last_seen: f64,
     last_scan: u64,
 }
@@ -63,7 +89,7 @@ pub fn top(p: &Probs) -> usize {
 }
 
 impl Tracker {
-    /// `seen` must be ordered left to right. `probs` runs the emotion model for face i.
+    /// `seen` must be ordered left to right. `probs` gives the emotion model's answer for face i.
     pub fn scan(&mut self, now: f64, mut seen: Vec<Seen>, mut probs: impl FnMut(usize) -> Option<Probs>) -> Scan {
         self.scan += 1;
         self.people.retain(|_, p| now - p.last_seen <= CLEAR_AFTER);
@@ -94,41 +120,74 @@ impl Tracker {
             let recognised = s.name.is_some();
             let person = s.name.filter(|_| p.name_n >= CONFIRM_N);
 
-            let Some(raw) = probs(i) else { continue };
-            let ema = match p.ema {
-                None => raw,
-                Some(old) => std::array::from_fn(|k| EMA_ALPHA * raw[k] + (1.0 - EMA_ALPHA) * old[k]),
+            let raw = probs(i).filter(|_| !s.sign.is_some_and(Sign::hides_mood));
+            p.ema = match (raw, p.ema) {
+                (Some(raw), Some(old)) => {
+                    Some(std::array::from_fn(|k| EMA_ALPHA * raw[k] + (1.0 - EMA_ALPHA) * old[k]))
+                }
+                (raw, old) => raw.or(old),
             };
-            p.ema = Some(ema);
-            let t = top(&ema);
-            let emotion = EMOTIONS[t];
-            out.live.push(Live { bbox: s.bbox, person: person.clone(), emotion, key: key.clone(), conf: ema[t] });
+            out.live.push(Live {
+                bbox: s.bbox,
+                person: person.clone(),
+                emotion: p.ema.map(|e| EMOTIONS[top(&e)]),
+                sign: s.sign,
+                key: key.clone(),
+                conf: p.ema.map_or(0.0, |e| e[top(&e)]),
+            });
 
             // A recognised name still needs a second scan; do not call this person unknown meanwhile.
             let settled = person.is_some() || !recognised;
             // Say first that somebody is coming: a mood now would leave no time for it. Those still
             // unknown get some more scans, because from afar everybody is unknown at first.
-            let wait = s.approach != Approach::No && !p.coming_spoken;
-            if wait && s.approach == Approach::Yes && (person.is_some() || !recognised && p.seen_n >= UNSURE_N) {
-                out.pending.push(Announcement { key: key.clone(), name: person.clone(), emotion: None, coming: true });
+            if s.approach != Approach::No && !p.coming_spoken {
+                if s.approach == Approach::Yes && (person.is_some() || !recognised && p.seen_n >= UNSURE_N) {
+                    out.pending.push(Announcement { key, name: person, news: News::Coming });
+                }
+                continue;
             }
+            // Signs are short, so they also go before the mood.
+            p.sign_n = if s.sign == p.sign { p.sign_n + 1 } else { 1 };
+            p.sign = s.sign;
+            p.sign_spoken = match p.sign_spoken {
+                Some((said, _)) if s.sign == Some(said) => Some((said, now)),
+                old => old.filter(|(_, last)| now - last <= SIGN_AGAIN),
+            };
+            let new = s.sign.filter(|s| p.sign_spoken.is_none_or(|(said, _)| said != *s));
+            p.sign_due = match new {
+                Some(sign) if p.sign_n >= CONFIRM_N => Some((sign, now)),
+                _ => p.sign_due.filter(|(_, last)| now - last <= SIGN_WAIT),
+            };
+            if let Some((sign, _)) = p.sign_due.filter(|_| settled) {
+                out.pending.push(Announcement { key, name: person, news: News::Sign(sign) });
+                continue;
+            }
+            if new.is_some() {
+                continue;
+            }
+            let Some(ema) = p.ema.filter(|_| raw.is_some()) else { continue };
+            let t = top(&ema);
             if ema[t] < MIN_CONF {
                 (p.candidate, p.candidate_n) = (None, 0);
                 // Nobody is left out: without a sure mood, at least say who is there, once.
                 let new = p.last_spoken.as_ref().is_none_or(|(name, _)| person.is_some() && *name != person);
-                if p.seen_n >= UNSURE_N && new && settled && !wait {
-                    out.pending.push(Announcement { key, name: person, emotion: None, coming: false });
+                if p.seen_n >= UNSURE_N && new && settled {
+                    out.pending.push(Announcement { key, name: person, news: News::Mood(None) });
                 }
                 continue;
             }
             p.candidate_n = if p.candidate == Some(t) { p.candidate_n + 1 } else { 1 };
             p.candidate = Some(t);
-            let changed = p.last_spoken.as_ref() != Some(&(person.clone(), Some(emotion)));
-            if p.candidate_n >= CONFIRM_N && changed && settled && !wait {
-                out.pending.push(Announcement { key, name: person, emotion: Some(emotion), coming: false });
+            let changed = p.last_spoken.as_ref() != Some(&(person.clone(), Some(EMOTIONS[t])));
+            if p.candidate_n >= CONFIRM_N && changed && settled {
+                out.pending.push(Announcement { key, name: person, news: News::Mood(Some(EMOTIONS[t])) });
             }
         }
-        out.pending.sort_by_key(|a| !a.coming); // the most urgent first
+        out.pending.sort_by_key(|a| match a.news {
+            News::Coming => 0,
+            News::Sign(_) => 1,
+            News::Mood(_) => 2,
+        });
         out
     }
 
@@ -136,13 +195,13 @@ impl Tracker {
     pub fn mark_spoken(&mut self, said: &[Announcement]) {
         for a in said {
             if let Some(p) = self.people.get_mut(&a.key) {
-                let said = (a.name.clone(), a.emotion);
-                if a.coming {
-                    p.coming_spoken = true;
-                    p.last_spoken.get_or_insert(said); // a mood said earlier is not news again
-                } else {
-                    p.last_spoken = Some(said);
+                match a.news {
+                    News::Coming => p.coming_spoken = true,
+                    News::Sign(sign) => (p.sign_due, p.sign_spoken) = (None, Some((sign, p.last_seen))),
+                    News::Mood(emotion) => p.last_spoken = Some((a.name.clone(), emotion)),
                 }
+                // The name was said, but a mood said earlier is still no news.
+                p.last_spoken.get_or_insert((a.name.clone(), None));
             }
         }
     }

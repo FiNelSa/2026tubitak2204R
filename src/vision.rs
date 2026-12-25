@@ -46,28 +46,31 @@ impl View {
 }
 
 /// Where a face is and how it is turned. `w` and `h` are measured along the face, not the picture.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Pose {
     pub cx: f64,
     pub cy: f64,
     pub w: f64,
     pub h: f64,
     pub angle: f64,
+    /// Right eye, left eye, nose, right and left mouth corner.
+    pub marks: [[f64; 2]; 5],
 }
 
 impl Pose {
     fn new(face: &Face, back: [f64; 6]) -> Pose {
         let [x, y, w, h] = face.bbox.map(f64::from);
         let (cx, cy) = apply(back, x + w / 2.0, y + h / 2.0);
-        let eye = |i: usize| apply(back, face.marks[i][0] as f64, face.marks[i][1] as f64);
-        let (right, left) = (eye(0), eye(1));
+        let marks = face.marks.map(|[x, y]| <[f64; 2]>::from(apply(back, x as f64, y as f64)));
+        let [right, left, ..] = marks;
         let k = back[0].hypot(back[3]);
-        let angle = (left.1 - right.1).atan2(left.0 - right.0).to_degrees();
-        Pose { cx, cy, w: w * k, h: h * k, angle }
+        let angle = (left[1] - right[1]).atan2(left[0] - right[0]).to_degrees();
+        Pose { cx, cy, w: w * k, h: h * k, angle, marks }
     }
 
     fn scaled(self, k: f64) -> Pose {
-        Pose { cx: self.cx * k, cy: self.cy * k, w: self.w * k, h: self.h * k, ..self }
+        let marks = self.marks.map(|p| p.map(|v| v * k));
+        Pose { cx: self.cx * k, cy: self.cy * k, w: self.w * k, h: self.h * k, marks, ..self }
     }
 
     /// Box around the face as x, y, w, h fractions of a `width` x `height` picture.
@@ -172,7 +175,8 @@ pub struct Found {
     /// Face width and area in DETECT_W pixels.
     pub width: f64,
     pub area: f64,
-    angle: f64,
+    /// In pixels of the frame.
+    pub pose: Pose,
 }
 
 /// Finds faces and remembers how the camera is turned between scans.
@@ -222,7 +226,7 @@ impl Finder {
             }
         }
         if let Some(largest) = found.iter().max_by(|a, b| a.area.total_cmp(&b.area)) {
-            let turned = next_angle(self.angle, largest.angle);
+            let turned = next_angle(self.angle, largest.pose.angle);
             if turned != self.angle && found.len() > 1 {
                 self.second = Some(self.angle); // the others may still be seen best from there
             }
@@ -265,7 +269,7 @@ impl Finder {
                 bbox: pose.bounds(small.w, small.h),
                 width: pose.w,
                 area: pose.w * pose.h,
-                angle: pose.angle,
+                pose: in_frame,
             });
         }
         Ok(out)

@@ -4,6 +4,7 @@
 //! only gets a name on the way. The camera cannot tell who is walking, so going up to somebody who
 //! stands still looks the same.
 use crate::config::{COMING_DROP, COMING_FROM};
+use crate::vision::Pose;
 
 /// Seconds without a sighting after which a walk ends. One missed scan is fine.
 const LOST: f64 = 2.0;
@@ -14,12 +15,14 @@ const MAX_SPEED: f64 = 2.5;
 /// Smaller changes between two scans, as a share of the distance, are measuring noise.
 const NOISE: f64 = 0.03;
 
-/// One face in a scan. `x` and `y` are its middle as fractions of the frame.
+/// One face in a scan.
+#[derive(Clone)]
 pub struct Spot {
     pub name: Option<String>,
-    pub x: f64,
-    pub y: f64,
+    /// x, y, w, h as fractions of the frame.
+    pub bbox: [f64; 4],
     pub metres: f64,
+    pub pose: Pose,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -52,7 +55,9 @@ impl Walk {
         if (metres - s.metres).abs() > MAX_SPEED * (now - then) {
             return None;
         }
-        Some((self.last.x - s.x).hypot(self.last.y - s.y) + (metres / s.metres).ln().abs() - same)
+        let middle = |[x, y, w, h]: [f64; 4]| (x + w / 2.0, y + h / 2.0);
+        let ((x0, y0), (x1, y1)) = (middle(self.last.bbox), middle(s.bbox));
+        Some((x0 - x1).hypot(y0 - y1) + (metres / s.metres).ln().abs() - same)
     }
 
     fn approach(&self) -> Approach {
@@ -78,8 +83,9 @@ impl Walk {
 }
 
 impl Walks {
-    /// Adds the faces of one scan and says for each whether that person is coming closer.
-    pub fn update(&mut self, now: f64, spots: Vec<Spot>) -> Vec<Approach> {
+    /// Adds the faces of one scan. Says for each whether that person is coming closer, and the last name
+    /// they were recognised by.
+    pub fn update(&mut self, now: f64, spots: Vec<Spot>) -> Vec<(Approach, Option<String>)> {
         self.0.retain(|p| p.seen.last().is_some_and(|(t, _)| now - t <= LOST));
         let mut pairs = vec![];
         for (i, s) in spots.iter().enumerate() {
@@ -95,8 +101,8 @@ impl Walks {
         let mut out = vec![];
         for (mut s, j) in spots.into_iter().zip(walk_of) {
             let Some(j) = j else {
+                out.push((Approach::No, s.name.clone()));
                 self.0.push(Walk { seen: vec![(now, s.metres)], last: s });
-                out.push(Approach::No);
                 continue;
             };
             let p = &mut self.0[j];
@@ -104,7 +110,20 @@ impl Walks {
             p.seen.retain(|(t, _)| now - t <= WINDOW);
             p.seen.push((now, s.metres));
             p.last = s;
-            out.push(p.approach());
+            out.push((p.approach(), p.last.name.clone()));
+        }
+        out
+    }
+
+    /// People whose face was there a moment ago but was not found in the scan at `now`. Those for whom
+    /// `hidden` is true are still there and only cover it.
+    pub fn hidden(&mut self, now: f64, mut hidden: impl FnMut(&Spot) -> bool) -> Vec<Spot> {
+        let mut out = vec![];
+        for w in &mut self.0 {
+            if w.seen.last().is_some_and(|(t, _)| *t < now) && hidden(&w.last) {
+                w.seen.push((now, w.last.metres));
+                out.push(w.last.clone());
+            }
         }
         out
     }

@@ -3,6 +3,7 @@
 //! Every request needs the key from `stream_key`, which the phone app gets over Bluetooth.
 use crate::camera::Camera;
 use crate::config::{STREAM_DETECT_W, STREAM_PORT};
+use crate::hands::Sign;
 use crate::img::Img;
 use crate::mgmt;
 use crate::models::{Detector, iou};
@@ -111,6 +112,7 @@ fn draw_label(img: &mut Img, font: &FontVec, text: &str, x: i32, y: i32) {
     let scaled = font.as_scaled(scale);
     let width: f32 = text.chars().map(|c| scaled.h_advance(font.glyph_id(c))).sum();
     let top = if y >= 40 { y - 34 } else { y + 2 };
+    let x = x.min(img.w as i32 - width as i32 - 12).max(0); // long labels stay in the picture
     img.fill_rect(x, top, x + width as i32 + 12, top + 34, [0, 0, 0]);
     let mut pen = x as f32 + 6.0;
     let baseline = top as f32 + 2.0 + scaled.ascent();
@@ -159,19 +161,22 @@ fn render(shared: &Shared, det: &mut Detector, font: Option<&FontVec>, jpeg: &[u
         _ => vec![],
     };
     let matches = match_labels(&boxes, &live.iter().map(|l| turn_box(l.bbox, turns)).collect::<Vec<_>>());
-    let pixels: Vec<[i32; 4]> = boxes
-        .iter()
-        .map(|b| [b[0] * img.w as f64, b[1] * img.h as f64, b[2] * img.w as f64, b[3] * img.h as f64].map(|v| v as i32))
-        .collect();
+    let (w, h) = (img.w as f64, img.h as f64);
+    let to_pixels = |b: [f64; 4]| [b[0] * w, b[1] * h, b[2] * w, b[3] * h].map(|v| v as i32);
+    let pixels: Vec<[i32; 4]> = boxes.iter().map(|b| to_pixels(*b)).collect();
     for (b, m) in pixels.iter().zip(&matches) {
         let (thick, color) = if m.is_some() { (3, [0, 200, 0]) } else { (2, [180, 180, 0]) };
         img.outline(*b, thick, color);
     }
-    for (b, m) in pixels.iter().zip(&matches) {
-        if let (Some(l), Some(font)) = (m.map(|i| &live[i]), font) {
-            let text = format!("{}, {}", l.person.as_deref().unwrap_or("Bilinmiyor"), turkish(l.emotion));
-            draw_label(&mut img, font, &text, b[0], b[1]);
-        }
+    let mut labels: Vec<_> = pixels.iter().zip(&matches).filter_map(|(b, m)| Some((*b, &live[(*m)?]))).collect();
+    // A covered face is not found here either.
+    let covered = |(i, l): &(usize, &Live)| l.sign == Some(Sign::Face) && !matches.contains(&Some(*i));
+    labels.extend(live.iter().enumerate().filter(covered).map(|(_, l)| (to_pixels(turn_box(l.bbox, turns)), l)));
+    for (b, l) in labels {
+        let Some(font) = font else { continue };
+        let words =
+            [Some(l.person.as_deref().unwrap_or("Bilinmiyor")), l.emotion.map(turkish), l.sign.map(Sign::turkish)];
+        draw_label(&mut img, font, &words.into_iter().flatten().collect::<Vec<_>>().join(", "), b[0], b[1]);
     }
     img.encode(65)
 }

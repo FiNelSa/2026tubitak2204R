@@ -1,4 +1,4 @@
-//! The three neural networks: YuNet (find faces), SFace (who is it), HSEmotion (mood).
+//! The neural networks for faces: YuNet (find them), SFace (who is it), HSEmotion (mood).
 use crate::config::{ENROLL_SCORE_THR, THREADS};
 use crate::img::{Border, Img, invert, similarity, warp};
 use crate::onnx_patch::patch;
@@ -10,7 +10,7 @@ use ort::value::TensorRef;
 use std::path::Path;
 use std::process::Command;
 
-const ZOO: &str = "https://github.com/opencv/opencv_zoo/raw/main/models";
+pub const ZOO: &str = "https://github.com/opencv/opencv_zoo/raw/main/models";
 const YUNET: &str = "face_detection_yunet_2023mar.onnx";
 const SFACE: &str = "face_recognition_sface_2021dec.onnx";
 const EMOTION: &str = "enet_b0_8_va_mtl.onnx";
@@ -68,7 +68,7 @@ pub fn iou(a: [f64; 4], b: [f64; 4]) -> f64 {
     if union > 0.0 { inter / union } else { 0.0 }
 }
 
-fn load(
+pub fn load(
     env: &Environment,
     path: &Path,
     url: &str,
@@ -81,7 +81,9 @@ fn load(
             std::fs::create_dir_all(dir)?;
         }
         let part = path.with_extension("part");
-        let ok = Command::new("curl").args(["-fsSL", "--retry", "3", "-o"]).arg(&part).arg(url).status()?;
+        // Give up on a dead connection instead of holding up the start.
+        let limits = ["-fsSL", "--retry", "3", "--connect-timeout", "10", "--speed-time", "20", "-o"];
+        let ok = Command::new("curl").args(limits).arg(&part).arg(url).status()?;
         ensure!(ok.success(), "model indirilemedi: {url}");
         std::fs::rename(part, path)?;
     }

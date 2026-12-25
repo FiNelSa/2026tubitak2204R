@@ -5,6 +5,7 @@ mod bt;
 mod camera;
 mod config;
 mod distance;
+mod hands;
 mod img;
 mod mgmt;
 mod models;
@@ -20,8 +21,9 @@ mod vision;
 mod wifi;
 
 use anyhow::{Context, Result, bail};
-use approach::{Spot, Walks};
+use approach::{Approach, Spot, Walks};
 use config::*;
+use hands::{HandReader, Sign};
 use img::Img;
 use models::{Detector, EmotionModel, Enroller, Recognizer};
 use ort::environment::Environment;
@@ -30,7 +32,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tracker::{EMOTIONS, Seen, Tracker};
+use tracker::{EMOTIONS, News, Seen, Tracker};
 
 const HELP: &str = "kullanım: emo <komut>
   run                 kamera + duygu + ses (emo.service)
@@ -79,6 +81,7 @@ fn detect(base: &Path) -> Result<()> {
     let mut finder = vision::Finder::load(&env, base)?;
     let mut recognizer = Recognizer::load(&env, base, THREADS)?;
     let mut emotion = EmotionModel::load(&env, THREADS)?;
+    let mut hands = load_hands(&env, base);
     let mut db = store::FaceDb::open(base)?;
     println!("Tanınan kişiler: {:?}", db.names());
 
@@ -110,8 +113,9 @@ fn detect(base: &Path) -> Result<()> {
         };
         seq = n;
         let now = clock.elapsed().as_secs_f64();
-        let scan =
-            scan(base, &jpeg, &mut finder, &mut recognizer, &mut emotion, &mut db, &mut tracker, &mut walks, now);
+        let eyes =
+            Eyes { finder: &mut finder, recognizer: &mut recognizer, emotion: &mut emotion, hands: hands.as_mut() };
+        let scan = scan(base, &jpeg, eyes, &mut db, &mut tracker, &mut walks, now);
         match scan {
             Ok((scan, largest)) => {
                 shared.set_labels(scan.live, finder.angle);
@@ -132,13 +136,23 @@ fn detect(base: &Path) -> Result<()> {
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Hand signs are an extra: without their models everything else still works.
+fn load_hands(env: &Environment, base: &Path) -> Option<HandReader> {
+    HandReader::load(env, base, THREADS).inspect_err(|e| println!("El işaretleri kapalı: {e:#}")).ok()
+}
+
+/// Everything that looks at the picture.
+struct Eyes<'a> {
+    finder: &'a mut vision::Finder,
+    recognizer: &'a mut Recognizer,
+    emotion: &'a mut EmotionModel,
+    hands: Option<&'a mut HandReader>,
+}
+
 fn scan(
     base: &Path,
     jpeg: &[u8],
-    finder: &mut vision::Finder,
-    recognizer: &mut Recognizer,
-    emotion: &mut EmotionModel,
+    Eyes { finder, recognizer, emotion, hands }: Eyes,
     db: &mut store::FaceDb,
     tracker: &mut Tracker,
     walks: &mut Walks,
@@ -156,39 +170,66 @@ fn scan(
     let (mut found, far): (Vec<_>, Vec<_>) = found.into_iter().partition(|f| metres(f) <= max);
     found.sort_by(|a, b| a.bbox[0].total_cmp(&b.bbox[0]));
 
-    // Two models with two threads each: together they use the Pi's four cores.
-    let (moods, who) = std::thread::scope(|s| {
+    let mut hands = hands.and_then(|h| h.due().then_some(h));
+    let mut look = || -> Result<Vec<Seen>> {
+        let mut spots = vec![];
+        for f in &found {
+            let name = db.identify(&recognizer.embed(&f.small, &f.face)?);
+            spots.push(Spot { name, bbox: f.bbox, metres: metres(f), pose: f.pose });
+        }
+        let names: Vec<_> = spots.iter().map(|s| s.name.clone()).collect();
+        // Those beyond the limit are not announced, but where they were tells later that they are coming.
+        spots.extend(far.iter().map(|f| Spot { name: None, bbox: f.bbox, metres: metres(f), pose: f.pose }));
+        let poses: Vec<_> = spots.iter().map(|s| s.pose).collect();
+        let mut sign = |pose: &vision::Pose, others: &[vision::Pose]| {
+            let read = hands.as_mut()?.sign(&frame, pose, others);
+            read.inspect_err(|e| println!("el hatası: {e:#}")).ok().flatten()
+        };
+        let mut seen = vec![];
+        for (i, ((f, name), (approach, known))) in found.iter().zip(names).zip(walks.update(now, spots)).enumerate() {
+            let sign = sign(&f.pose, &[&poses[..i], &poses[i + 1..]].concat());
+            // A hand over the face makes it hard to recognise.
+            let name = name.or(known.filter(|_| sign.is_some_and(Sign::hides_mood)));
+            seen.push(Seen { name, bbox: f.bbox, area: f.area, approach, sign });
+        }
+        // Whoever covers the whole face is not found any more; look for hands where it was.
+        for s in walks.hidden(now, |s| s.metres <= max && sign(&s.pose, &poses) == Some(Sign::Face)) {
+            let area = s.bbox[2] * s.bbox[3]; // smaller than any real one, so a face with this name wins
+            seen.push(Seen { name: s.name, bbox: s.bbox, area, approach: Approach::No, sign: Some(Sign::Face) });
+        }
+        Ok(seen)
+    };
+    // Two models at a time with two threads each: together they use the Pi's four cores.
+    let (moods, seen) = std::thread::scope(|s| {
         let moods = s.spawn(|| found.iter().map(|f| emotion.probs(&f.crop)).collect::<Vec<_>>());
-        let who: Result<Vec<_>> = found.iter().map(|f| recognizer.embed(&f.small, &f.face)).collect();
-        (moods.join().unwrap(), who)
+        let seen = look();
+        (moods.join().unwrap(), seen)
     });
     let moods: Vec<_> = moods.into_iter().map(|m| m.inspect_err(|e| println!("duygu hatası: {e:#}")).ok()).collect();
-    let names: Vec<_> = who?.iter().map(|v| db.identify(v)).collect();
-    // Those beyond the limit are not announced, but where they were tells later that they are coming.
-    let spot = |f: &vision::Found, name| {
-        let [x, y, w, h] = f.bbox;
-        Spot { name, x: x + w / 2.0, y: y + h / 2.0, metres: metres(f) }
-    };
-    let near = found.iter().zip(&names).map(|(f, n)| spot(f, n.clone()));
-    let approaches = walks.update(now, near.chain(far.iter().map(|f| spot(f, None))).collect());
-    let seen = found.iter().zip(names).zip(approaches);
-    let seen = seen.map(|((f, name), approach)| Seen { name, bbox: f.bbox, area: f.area, approach }).collect();
-    let scan = tracker.scan(now, seen, |i| moods[i]);
+    let scan = tracker.scan(now, seen?, |i| moods.get(i).copied().flatten());
     let largest = (0..found.len()).max_by(|a, b| found[*a].area.total_cmp(&found[*b].area));
     for l in &scan.live {
-        let far = found.iter().find(|f| f.bbox == l.bbox).map_or(0.0, metres);
-        println!("{} {far:.1}m {} %{:.0} ({} ms)", l.key, l.emotion, l.conf, start.elapsed().as_millis());
+        let far = found.iter().find(|f| f.bbox == l.bbox).map_or("?".into(), |f| format!("{:.1}", metres(f)));
+        let sign = l.sign.map_or(String::new(), |s| format!("[{}] ", s.turkish()));
+        println!(
+            "{} {far}m {} %{:.0} {sign}({} ms)",
+            l.key,
+            l.emotion.unwrap_or("-"),
+            l.conf,
+            start.elapsed().as_millis()
+        );
     }
     Ok((scan, largest.and_then(|i| moods[i])))
 }
 
 fn announce(speaker: &mut audio::Speaker, tracker: &mut Tracker, pending: Vec<tracker::Announcement>) {
-    // While "geliyor" is not downloaded yet, go on with the moods.
-    let mute = !speaker.has("geliyor");
-    let (skip, pending): (Vec<_>, Vec<_>) = pending.into_iter().partition(|a| a.coming && mute);
+    // Go on with the moods while the voice for something newer is not downloaded yet.
+    let mute = |n: News| !matches!(n, News::Mood(_)) && !n.sound().is_some_and(|w| speaker.has(w));
+    let (skip, pending): (Vec<_>, Vec<_>) = pending.into_iter().partition(|a| mute(a.news));
     tracker.mark_spoken(&skip);
     let words = sentence(&pending, |w| speaker.has(w));
     if !words.is_empty() && speaker.speak(&words) {
+        println!("SÖYLENDİ: {}", words.join(" "));
         tracker.mark_spoken(&pending);
     }
 }
@@ -197,10 +238,10 @@ fn announce(speaker: &mut audio::Speaker, tracker: &mut Tracker, pending: Vec<tr
 fn sentence(pending: &[tracker::Announcement], has: impl Fn(&str) -> bool) -> Vec<String> {
     let mut words = vec![];
     for a in pending {
-        let unknown = if a.coming { "biri" } else { "bilinmiyor" };
+        let unknown = if matches!(a.news, News::Mood(_)) { "bilinmiyor" } else { "biri" };
         let who = a.name.as_ref().map_or(unknown.into(), |n| format!("name_{n}"));
         words.extend([who].into_iter().filter(|w| has(w)));
-        words.extend(a.emotion.or(a.coming.then_some("geliyor")).map(String::from));
+        words.extend(a.news.sound().map(String::from));
     }
     words
 }
@@ -211,12 +252,14 @@ fn replay(base: &Path, paths: &[String]) -> Result<()> {
     let mut finder = vision::Finder::load(&env, base)?;
     let mut recognizer = Recognizer::load(&env, base, THREADS)?;
     let mut emotion = EmotionModel::load(&env, THREADS)?;
+    let mut hands = load_hands(&env, base);
     let mut db = store::FaceDb::open(base)?;
     let (mut tracker, mut walks, mut last) = (Tracker::default(), Walks::default(), f64::MIN);
     for (i, path) in paths.iter().enumerate() {
         let (jpeg, now) = (std::fs::read(path)?, i as f64 * PERIOD);
-        let (scan, _) =
-            scan(base, &jpeg, &mut finder, &mut recognizer, &mut emotion, &mut db, &mut tracker, &mut walks, now)?;
+        let eyes =
+            Eyes { finder: &mut finder, recognizer: &mut recognizer, emotion: &mut emotion, hands: hands.as_mut() };
+        let (scan, _) = scan(base, &jpeg, eyes, &mut db, &mut tracker, &mut walks, now)?;
         let words = sentence(&scan.pending, |_| true);
         if !words.is_empty() && now - last >= SPEAK_GAP {
             println!("SÖYLENİR {i}: {}", words.join(" "));
@@ -233,6 +276,7 @@ fn analyze(base: &Path, paths: &[String]) -> Result<()> {
     let mut models = Enroller::load(&env, base)?;
     let mut finder = vision::Finder::load(&env, base)?;
     let mut emotion = EmotionModel::load(&env, THREADS)?;
+    let mut hands = HandReader::load(&env, base, THREADS)?;
     let mut db = store::FaceDb::open(base)?;
     for path in paths {
         let frame = Img::decode(&std::fs::read(path)?, None)?;
@@ -245,12 +289,14 @@ fn analyze(base: &Path, paths: &[String]) -> Result<()> {
             found = finder.find(&frame)?;
             scans += 1;
         }
-        for f in found {
+        let poses: Vec<_> = found.iter().map(|f| f.pose).collect();
+        for (i, f) in found.iter().enumerate() {
+            let sign = hands.sign(&frame, &f.pose, &[&poses[..i], &poses[i + 1..]].concat())?.map(Sign::turkish);
             let v = models.recognizer.embed(&f.small, &f.face)?;
             let probs = emotion.probs(&f.crop)?;
             let probs: serde_json::Map<_, _> =
                 EMOTIONS.iter().zip(probs).map(|(e, p)| (e.to_string(), json!(p))).collect();
-            faces.push(json!({"bbox": f.bbox, "name": db.identify(&v), "probs": probs, "embedding": v}));
+            faces.push(json!({"bbox": f.bbox, "name": db.identify(&v), "probs": probs, "sign": sign, "embedding": v}));
         }
         let ms = start.elapsed().as_millis();
         println!("{}", json!({"path": path, "ms": ms as u64, "scans": scans, "angle": finder.angle, "faces": faces}));

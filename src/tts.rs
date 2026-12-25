@@ -12,7 +12,7 @@ use std::process::Command;
 use std::time::Duration;
 
 /// Change the text here if a word is pronounced badly.
-const PHRASES: [(&str, &str); 12] = [
+pub const PHRASES: [(&str, &str); 18] = [
     ("happy", "mutlu"),
     ("sad", "üzgün"),
     ("angry", "kızgın"),
@@ -25,6 +25,12 @@ const PHRASES: [(&str, &str); 12] = [
     ("bilinmiyor", "Bilinmiyor"),
     ("biri", "Biri"),
     ("geliyor", "geliyor"),
+    ("sign_waving", "el sallıyor"),
+    ("sign_ok", "tamam diyor"),
+    ("sign_chin", "düşünüyor"),
+    ("sign_mouth", "ağzını kapatıyor"),
+    ("sign_face", "yüzünü kapatıyor"),
+    ("sign_lips", "sus diyor"),
 ];
 
 fn require_online() -> Result<()> {

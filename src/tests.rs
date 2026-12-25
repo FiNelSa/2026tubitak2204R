@@ -2,11 +2,12 @@
 use crate::approach::{Approach, Spot, Walks};
 use crate::audio::join;
 use crate::distance::{read_max_distance, write_max_distance};
+use crate::hands::{Hand, Sign, Turn, inside, read};
 use crate::img::{Border, Img, invert, rotation_matrix, similarity, warp};
 use crate::models::{Face, decode_yunet, nms};
 use crate::onnx_patch::patch;
 use crate::store::{FaceDb, valid_name};
-use crate::tracker::{Announcement, Seen, Tracker};
+use crate::tracker::{News, Seen, Tracker};
 use crate::vision::{Pose, View, crop_face};
 use std::fs;
 
@@ -105,13 +106,13 @@ const FLAT: [f64; 7] = [20.0, 20.0, 20.0, 10.0, 10.0, 10.0, 10.0];
 const SAD: [f64; 7] = [0.0, 100.0, 0.0, 0.0, 0.0, 0.0, 0.0];
 
 fn seen(name: Option<&str>, x: f64, area: f64) -> Seen {
-    Seen { name: name.map(Into::into), bbox: [x, 0.0, 0.1, 0.1], area, approach: Approach::No }
+    Seen { name: name.map(Into::into), bbox: [x, 0.0, 0.1, 0.1], area, approach: Approach::No, sign: None }
 }
 fn spoken(t: &mut Tracker, now: f64, faces: Vec<Seen>, p: [f64; 7]) -> Vec<String> {
     let out = t.scan(now, faces, |_| Some(p));
     t.mark_spoken(&out.pending);
-    let what = |a: &Announcement| if a.coming { "coming" } else { a.emotion.unwrap_or("-") };
-    out.pending.iter().map(|a| format!("{}:{}", a.name.as_deref().unwrap_or("?"), what(a))).collect()
+    let what = |news: News| news.sound().unwrap_or("-");
+    out.pending.iter().map(|a| format!("{}:{}", a.name.as_deref().unwrap_or("?"), what(a.news))).collect()
 }
 
 #[test]
@@ -184,9 +185,9 @@ fn nobody_is_left_out_when_only_one_mood_is_sure() {
         let two = vec![seen(Some("Ali"), 0.1, 9.0), seen(Some("Can"), 0.6, 1.0)];
         let out = t.scan(i as f64, two, |face| Some(if face == 0 { HAPPY } else { FLAT }));
         t.mark_spoken(&out.pending);
-        said.extend(out.pending.iter().map(|a| (a.name.clone().unwrap(), a.emotion)));
+        said.extend(out.pending.iter().map(|a| (a.name.clone().unwrap(), a.news)));
     }
-    assert_eq!(said, [("Ali".to_string(), Some("happy")), ("Can".to_string(), None)]);
+    assert_eq!(said, [("Ali".to_string(), News::Mood(Some("happy"))), ("Can".to_string(), News::Mood(None))]);
 }
 
 #[test]
@@ -214,13 +215,17 @@ fn someone_already_announced_is_not_repeated_when_the_mood_gets_unsure() {
 // ---------- somebody is coming ----------
 const SCAN: f64 = 0.6;
 
+fn spot(name: Option<&str>, x: f64, metres: f64) -> Spot {
+    Spot { name: name.map(Into::into), bbox: [x, 0.5, 0.1, 0.1], metres, pose: Pose::default() }
+}
+
 /// In which scan (from 0) one person at these distances is first seen to be coming.
 fn coming_at(metres: &[f64]) -> Option<usize> {
     let mut walks = Walks::default();
-    metres.iter().enumerate().position(|(i, m)| {
-        let spot = Spot { name: None, x: 0.5, y: 0.5, metres: *m };
-        walks.update(i as f64 * SCAN, vec![spot]) == [Approach::Yes]
-    })
+    metres
+        .iter()
+        .enumerate()
+        .position(|(i, m)| walks.update(i as f64 * SCAN, vec![spot(None, 0.5, *m)])[0].0 == Approach::Yes)
 }
 
 #[test]
@@ -258,9 +263,7 @@ fn standing_wobbling_leaving_or_being_close_is_not_coming() {
 #[test]
 fn a_missed_scan_or_a_late_name_does_not_hide_that_someone_is_coming() {
     let mut walks = Walks::default();
-    let mut at = |t: f64, name: Option<&str>, metres| {
-        walks.update(t, vec![Spot { name: name.map(Into::into), x: 0.5, y: 0.5, metres }])[0]
-    };
+    let mut at = |t: f64, name: Option<&str>, metres| walks.update(t, vec![spot(name, 0.5, metres)])[0].0;
     at(0.0, None, 4.0);
     at(1.2, None, 3.0);
     assert_eq!(at(1.8, Some("Ali"), 2.4), Approach::Yes);
@@ -274,10 +277,9 @@ fn only_the_one_who_walks_is_coming_even_when_the_head_turns() {
     let mut last = vec![];
     for (i, walker) in [3.6, 3.0, 2.4, 1.8].into_iter().enumerate() {
         let turn = i as f64 * 0.15;
-        let spot = |x: f64, metres| Spot { name: None, x: x + turn, y: 0.5, metres };
-        last = walks.update(i as f64 * SCAN, vec![spot(0.1, 1.5), spot(0.3, walker)]);
+        last = walks.update(i as f64 * SCAN, vec![spot(None, 0.1 + turn, 1.5), spot(None, 0.3 + turn, walker)]);
     }
-    assert_eq!(last, [Approach::No, Approach::Yes]);
+    assert_eq!(last, [(Approach::No, None), (Approach::Yes, None)]);
 }
 
 fn walk(t: &mut Tracker, steps: &[(Option<&str>, Approach)]) -> Vec<String> {
@@ -290,7 +292,7 @@ fn coming_is_said_once_and_before_the_mood() {
     use Approach::{Maybe, No, Yes};
     let ali = Some("Ali");
     let said = walk(&mut Tracker::default(), &[(ali, No), (ali, Maybe), (ali, Yes), (ali, Yes), (ali, No), (ali, Yes)]);
-    assert_eq!(said, ["", "", "Ali:coming", "Ali:happy", "", ""]);
+    assert_eq!(said, ["", "", "Ali:geliyor", "Ali:happy", "", ""]);
     // Whoever only took one step gets the mood a scan later.
     assert_eq!(walk(&mut Tracker::default(), &[(ali, No), (ali, Maybe), (ali, No)]), ["", "", "Ali:happy"]);
 }
@@ -300,18 +302,18 @@ fn coming_does_not_repeat_a_mood_that_was_already_said() {
     use Approach::{Maybe, No, Yes};
     let ali = Some("Ali");
     let said = walk(&mut Tracker::default(), &[(ali, No), (ali, No), (ali, Maybe), (ali, Yes), (ali, No), (ali, No)]);
-    assert_eq!(said, ["", "Ali:happy", "", "Ali:coming", "", ""]);
+    assert_eq!(said, ["", "Ali:happy", "", "Ali:geliyor", "", ""]);
 }
 
 #[test]
 fn someone_coming_who_stays_unknown_is_said_after_four_scans() {
     use Approach::{Maybe, No, Yes};
     let said = walk(&mut Tracker::default(), &[(None, No), (None, Maybe), (None, Yes), (None, Yes), (None, Yes)]);
-    assert_eq!(said, ["", "", "", "?:coming", "?:happy"]);
+    assert_eq!(said, ["", "", "", "?:geliyor", "?:happy"]);
     // A name that shows up on the way needs its second scan, then it is used.
     let ali = Some("Ali");
     let said = walk(&mut Tracker::default(), &[(None, No), (None, Maybe), (ali, Yes), (ali, Yes)]);
-    assert_eq!(said, ["", "", "", "Ali:coming"]);
+    assert_eq!(said, ["", "", "", "Ali:geliyor"]);
 }
 
 #[test]
@@ -321,6 +323,171 @@ fn the_sentence_starts_with_who_is_coming() {
     t.scan(0.0, faces(), |_| Some(HAPPY));
     let pending = t.scan(1.0, faces(), |_| Some(HAPPY)).pending;
     assert_eq!(crate::sentence(&pending, |_| true), ["name_Semih", "geliyor", "name_Can", "happy"]);
+}
+
+// ---------- hand signs ----------
+// The 21 points (x, y) of each hand, in hundredths, measured on photos of ten people.
+#[rustfmt::skip]
+mod hand_shapes {
+    pub const WAVING: &[[i16; 42]] = &[
+        [-392, -126, -331, -136, -275, -170, -233, -203, -192, -216, -288, -259, -255, -314, -238, -350, -225, -382, -317, -279, -285, -345, -266, -387, -250, -423, -350, -283, -328, -348, -312, -388, -296, -421, -389, -277, -387, -329, -382, -361, -374, -392],
+    ];
+    pub const OK: &[[i16; 42]] = &[
+        [203, 195, 173, 165, 148, 132, 133, 105, 138, 83, 187, 72, 170, 45, 152, 56, 145, 76, 215, 67, 223, 13, 228, -20, 235, -50, 239, 76, 257, 33, 265, 5, 273, -19, 261, 95, 287, 69, 301, 50, 312, 32],
+    ];
+    pub const CHIN: &[[i16; 42]] = &[
+        [33, 245, 49, 184, 40, 140, 19, 115, -6, 111, 27, 102, -8, 66, -20, 77, -19, 92, -8, 116, -41, 84, -41, 102, -32, 119, -38, 139, -62, 115, -57, 131, -46, 145, -62, 167, -75, 144, -68, 155, -58, 168],
+    ];
+    pub const MOUTH: &[[i16; 42]] = &[
+        [84, 157, 102, 112, 97, 61, 80, 22, 60, -7, 63, 52, 10, 9, -21, -13, -46, -28, 43, 71, -13, 22, -47, -3, -72, -21, 23, 92, -27, 45, -59, 18, -81, -1, 6, 115, -32, 76, -54, 53, -72, 33],
+        [-102, 201, -126, 153, -121, 97, -110, 54, -110, 21, -71, 80, -44, 47, -25, 23, -11, 6, -45, 96, -16, 63, -2, 40, 10, 21, -24, 115, 2, 82, 19, 64, 32, 51, -6, 135, 18, 105, 30, 93, 40, 84],
+    ];
+    pub const FACE: &[[i16; 42]] = &[
+        [97, 90, 126, 33, 146, -23, 153, -72, 156, -109, 85, -31, 29, -86, 0, -113, -24, -135, 51, -8, -9, -68, -37, -99, -55, -119, 24, 14, -27, -44, -51, -73, -65, -93, 4, 33, -33, -16, -52, -44, -63, -67],
+    ];
+    pub const LIPS: &[[i16; 42]] = &[
+        [-69, 221, -24, 200, 11, 170, 38, 151, 68, 136, -27, 104, -17, 56, -7, 23, 0, -3, -45, 108, 22, 103, 47, 137, 50, 167, -55, 123, 13, 135, 19, 170, 10, 193, -58, 143, -8, 152, 0, 175, -5, 189],
+    ];
+    pub const PHONE: &[[i16; 42]] = &[
+        [268, 380, 219, 391, 187, 427, 173, 466, 169, 500, 175, 428, 141, 473, 127, 505, 119, 532, 202, 444, 172, 509, 160, 546, 153, 574, 233, 458, 210, 526, 199, 565, 191, 595, 266, 470, 245, 524, 233, 556, 223, 584],
+        [-159, 116, -120, 109, -93, 78, -79, 49, -59, 28, -116, 30, -105, -2, -92, -18, -79, -26, -129, 18, -114, -23, -91, -40, -71, -45, -145, 8, -127, -35, -98, -46, -76, -43, -163, 2, -146, -33, -124, -37, -107, -28],
+    ];
+    pub const THUMBS_UP: &[[i16; 42]] = &[
+        [-306, 247, -273, 193, -228, 133, -209, 84, -214, 43, -213, 139, -133, 161, -154, 172, -183, 166, -220, 175, -137, 198, -161, 203, -190, 196, -226, 214, -151, 229, -173, 233, -199, 226, -231, 251, -170, 260, -189, 261, -213, 256],
+        [365, 211, 337, 159, 294, 103, 273, 59, 279, 20, 287, 102, 203, 118, 224, 134, 252, 131, 295, 139, 207, 158, 234, 168, 262, 161, 300, 177, 222, 190, 245, 196, 271, 190, 303, 213, 240, 221, 259, 224, 283, 220],
+    ];
+    pub const DRINKING: &[[i16; 42]] = &[
+        [-161, 48, -132, 10, -115, -23, -109, -40, -110, -46, -169, -39, -133, -19, -119, -3, -113, 5, -185, -17, -133, 15, -117, 26, -110, 31, -190, 9, -138, 37, -122, 41, -114, 42, -187, 34, -147, 50, -129, 51, -119, 50],
+    ];
+    pub const GLASSES: &[[i16; 42]] = &[
+        [-213, -11, -172, -22, -140, -54, -119, -78, -93, -94, -165, -96, -142, -124, -118, -119, -100, -104, -179, -104, -146, -137, -118, -120, -103, -97, -193, -109, -152, -135, -129, -107, -123, -78, -207, -110, -167, -119, -148, -99, -144, -77],
+    ];
+}
+use hand_shapes::*;
+
+fn hands(shapes: &[[i16; 42]]) -> Vec<Hand> {
+    let hand = |s: &[i16; 42]| std::array::from_fn(|i| [s[2 * i] as f64 / 100.0, s[2 * i + 1] as f64 / 100.0]);
+    shapes.iter().map(hand).collect()
+}
+
+#[test]
+fn signs_are_read_from_real_hands() {
+    for (shapes, sign) in [
+        (WAVING, Sign::Waving),
+        (OK, Sign::Ok),
+        (CHIN, Sign::Chin),
+        (MOUTH, Sign::Mouth),
+        (FACE, Sign::Face),
+        (LIPS, Sign::Lips),
+    ] {
+        assert_eq!(read(&hands(shapes)), Some(sign));
+        // The other hand makes the same sign.
+        let mirrored: Vec<Hand> = hands(shapes).iter().map(|h| h.map(|[x, y]| [-x, y])).collect();
+        assert_eq!(read(&mirrored), Some(sign), "mirrored");
+    }
+}
+
+#[test]
+fn phones_cups_glasses_and_thumbs_are_not_signs() {
+    assert_eq!(read(&[]), None);
+    for (name, shapes) in [("phone", PHONE), ("cup", DRINKING), ("glasses", GLASSES), ("thumbs", THUMBS_UP)] {
+        assert_eq!(read(&hands(shapes)), None, "{name}");
+    }
+}
+
+#[test]
+fn an_open_hand_hanging_down_or_far_too_large_is_not_waving() {
+    let wave = hands(WAVING)[0];
+    assert_eq!(read(&[wave.map(|[x, y]| [x, -y])]), None);
+    assert_eq!(read(&[wave.map(|[x, y]| [x, y + 5.0])]), None); // next to the body
+    assert_eq!(read(&[wave.map(|[x, y]| [x * 3.0, y * 3.0])]), None);
+}
+
+#[test]
+fn hands_are_looked_for_in_every_scan_only_after_one_was_there() {
+    let mut turn = Turn::default();
+    turn.found = true;
+    assert_eq!([turn.next(), turn.next(), turn.next(), turn.next()], [true, false, true, false]);
+    assert!(turn.next());
+    turn.found = true;
+    assert_eq!([turn.next(), turn.next(), turn.next()], [true, false, true]);
+}
+
+#[test]
+fn distance_to_an_area_is_negative_outside() {
+    let square = || [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0], [1.0, 1.0], [1.0, 0.0]].into_iter();
+    assert!((inside([1.0, 0.5], square()) - 0.5).abs() < 1e-9);
+    assert!((inside([3.0, 1.0], square()) + 1.0).abs() < 1e-9);
+    assert!((inside([5.0, 6.0], square()) + 5.0).abs() < 1e-9);
+}
+
+#[test]
+fn every_sign_has_a_voice() {
+    for sign in Sign::ALL {
+        assert!(crate::tts::PHRASES.contains(&(sign.sound(), sign.turkish())), "{sign:?}");
+    }
+}
+
+fn signs(t: &mut Tracker, from: f64, name: &str, signs: &[Option<Sign>]) -> Vec<String> {
+    let at = |sign: &Option<Sign>| Seen { sign: *sign, ..seen(Some(name), 0.1, 1.0) };
+    let mut scan = |(i, s)| spoken(t, from + i as f64 * SCAN, vec![at(s)], HAPPY).join(" ");
+    signs.iter().enumerate().map(&mut scan).collect()
+}
+
+#[test]
+fn a_sign_is_said_once_after_two_scans_and_before_the_mood() {
+    let wave = Some(Sign::Waving);
+    let mut t = Tracker::default();
+    assert_eq!(signs(&mut t, 0.0, "Ali", &[wave; 5]), ["", "Ali:sign_waving", "", "Ali:happy", ""]);
+    // One scan without it is only a missed hand; later it is news again.
+    assert_eq!(signs(&mut t, 3.0, "Ali", &[None, wave, wave]), ["", "", ""]);
+    assert_eq!(signs(&mut t, 5.0, "Ali", &[None; 9]).concat(), "");
+    assert_eq!(signs(&mut t, 10.4, "Ali", &[wave, wave]), ["", "Ali:sign_waving"]);
+    // A hand that is seen only once is not enough.
+    assert_eq!(signs(&mut Tracker::default(), 0.0, "Ali", &[wave, None, None]), ["", "", "Ali:happy"]);
+}
+
+#[test]
+fn a_sign_waits_for_its_turn_but_not_long() {
+    let wave = |sign| vec![Seen { sign, ..seen(Some("Ali"), 0.1, 1.0) }];
+    let mut t = Tracker::default();
+    let mut news = |time, sign| -> Vec<News> {
+        t.scan(time, wave(sign), |_| Some(HAPPY)).pending.iter().map(|a| a.news).collect()
+    };
+    // Nothing is marked as spoken: the speaker is still busy.
+    assert_eq!(news(0.0, Some(Sign::Waving)), []);
+    assert_eq!(news(0.6, Some(Sign::Waving)), [News::Sign(Sign::Waving)]);
+    assert_eq!(news(1.2, None), [News::Sign(Sign::Waving)]);
+    assert_eq!(news(2.4, None), [News::Sign(Sign::Waving)]);
+    assert_eq!(news(3.0, None), []);
+    assert_eq!(news(3.6, None), [News::Mood(Some("happy"))]);
+}
+
+#[test]
+fn no_mood_is_read_from_a_covered_face() {
+    let mut t = Tracker::default();
+    let said = signs(&mut t, 0.0, "Ali", &[Some(Sign::Mouth); 8]);
+    assert_eq!(said.concat(), "Ali:sign_mouth");
+    let out = t.scan(5.0, vec![Seen { sign: Some(Sign::Face), ..seen(Some("Ali"), 0.1, 1.0) }], |_| None);
+    assert_eq!((out.live[0].emotion, out.live[0].sign), (None, Some(Sign::Face)));
+}
+
+#[test]
+fn someone_who_covers_the_whole_face_is_remembered() {
+    let mut walks = Walks::default();
+    walks.update(0.0, vec![spot(Some("Ali"), 0.2, 2.0), spot(None, 0.7, 2.0)]);
+    // Ali's face is gone, the other person is still there.
+    assert_eq!(walks.update(0.6, vec![spot(None, 0.7, 2.0)]).len(), 1);
+    let hidden = walks.hidden(0.6, |_| true);
+    assert_eq!(hidden.iter().map(|s| s.name.as_deref()).collect::<Vec<_>>(), [Some("Ali")]);
+    // For as long as the hands are there, but not after they are gone.
+    for i in 2..9 {
+        walks.update(i as f64 * SCAN, vec![]);
+        walks.hidden(i as f64 * SCAN, |s| s.name.is_some());
+    }
+    assert_eq!(walks.hidden(9.0 * SCAN, |_| false).len(), 0);
+    walks.update(9.0 * SCAN + 2.0, vec![]);
+    assert_eq!(walks.hidden(9.0 * SCAN + 2.0, |_| true).len(), 0);
 }
 
 // ---------- audio ----------
@@ -453,7 +620,8 @@ fn the_crop_puts_the_chin_down_whatever_the_rotation() {
         let (x, y) = (200.0 - sin * 40.0, 200.0 + cos * 40.0);
         let mut frame = Img::new(400, 400);
         frame.fill_rect(x as i32 - 3, y as i32 - 3, x as i32 + 4, y as i32 + 4, [255; 3]);
-        let crop = crop_face(&frame, &Pose { cx: 200.0, cy: 200.0, w: 80.0, h: 100.0, angle }).unwrap();
+        let pose = Pose { cx: 200.0, cy: 200.0, w: 80.0, h: 100.0, angle, ..Default::default() };
+        let crop = crop_face(&frame, &pose).unwrap();
         let (bx, by) = brightest(&crop);
         assert!(crop.h > crop.w, "{angle}: size is measured along the face");
         assert!(bx.abs_diff(crop.w / 2) < 6 && by > crop.h * 3 / 4, "{angle}: {bx} {by}");
@@ -462,7 +630,7 @@ fn the_crop_puts_the_chin_down_whatever_the_rotation() {
 
 #[test]
 fn a_sideways_face_has_a_sideways_box_and_a_rounded_angle() {
-    let p = Pose { cx: 50.0, cy: 50.0, w: 20.0, h: 40.0, angle: -80.0 };
+    let p = Pose { cx: 50.0, cy: 50.0, w: 20.0, h: 40.0, angle: -80.0, ..Default::default() };
     assert_eq!(p.bounds(100, 100), [0.3, 0.4, 0.4, 0.2]);
 }
 
@@ -486,7 +654,8 @@ fn a_tilt_between_two_steps_is_read_from_the_scores() {
 fn the_mood_crop_is_square() {
     let mut frame = Img::new(400, 400);
     frame.fill_rect(150, 130, 250, 270, [255; 3]);
-    let crop = crate::vision::crop_square(&frame, &Pose { cx: 200.0, cy: 200.0, w: 100.0, h: 140.0, angle: 0.0 });
+    let pose = Pose { cx: 200.0, cy: 200.0, w: 100.0, h: 140.0, ..Default::default() };
+    let crop = crate::vision::crop_square(&frame, &pose);
     let crop = crop.unwrap();
     assert!(crop.w.abs_diff(140) <= 1 && crop.h.abs_diff(140) <= 1, "{} {}", crop.w, crop.h);
 }

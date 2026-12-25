@@ -26,6 +26,10 @@ pub const FACE_PAD: f64 = 0.12;
 pub const COMING_DROP: f64 = 0.5;
 /// ... and starts at least this many metres away. Closer than that, somebody is already here.
 pub const COMING_FROM: f64 = 1.5;
+/// A hand sign is said again only after this many seconds without it.
+pub const SIGN_AGAIN: f64 = 5.0;
+/// Seconds that a sign waits for its turn to be spoken. A wave is often over before the last sentence is.
+pub const SIGN_WAIT: f64 = 2.0;
 /// Cosine similarity, OpenCV's reference value for SFace.
 pub const MATCH_THR: f32 = 0.363;
 /// Backups kept; every change to the known faces makes one.
