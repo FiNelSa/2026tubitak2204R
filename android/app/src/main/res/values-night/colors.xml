@@ -1,7 +1,7 @@
 <resources>
     <color name="bg">#10131C</color>
-    <color name="bg_top">#1D2333</color>
-    <color name="bg_bottom">#0C0E14</color>
+    <color name="bg_top">#1A2030</color>
+    <color name="bg_bottom">#0F121A</color>
     <color name="glass">#D9262B3A</color>
     <color name="glass_stroke">#384F607F</color>
     <color name="sheet_tint">#D1191D29</color>

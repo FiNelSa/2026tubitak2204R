@@ -1,6 +1,11 @@
-<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-    <gradient
-        android:angle="90"
-        android:startColor="@color/bg_top"
-        android:endColor="@color/bg_bottom" />
-</shape>
+<!-- The two colours are so close that a plain gradient shows stripes; the fine grain hides them. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle" android:dither="true">
+            <gradient android:angle="270" android:startColor="@color/bg_top" android:endColor="@color/bg_bottom" />
+        </shape>
+    </item>
+    <item>
+        <bitmap android:src="@drawable/grain" android:tileMode="repeat" android:gravity="fill" />
+    </item>
+</layer-list>
