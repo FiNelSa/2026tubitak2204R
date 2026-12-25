@@ -13,7 +13,7 @@ use std::process::Command;
 const ZOO: &str = "https://github.com/opencv/opencv_zoo/raw/main/models";
 const YUNET: &str = "face_detection_yunet_2023mar.onnx";
 const SFACE: &str = "face_recognition_sface_2021dec.onnx";
-const EMOTION: &str = "enet_b0_8_best_vgaf.onnx";
+const EMOTION: &str = "enet_b0_8_va_mtl.onnx";
 
 /// Landmarks: right eye, left eye, nose, right and left mouth corner.
 #[derive(Clone, Debug)]
@@ -171,7 +171,9 @@ impl EmotionModel {
         let input = planar(&face.resize(224, 224), 224, 224, false, |c, v| (v as f32 / 255.0 - MEAN[c]) / STD[c]);
         let out = self.0.run(ort::inputs!["input" => TensorRef::from_array_view(([1usize, 3, 224, 224], &*input))?])?;
         let s = out[0].try_extract_tensor::<f32>()?.1;
-        ensure!(s.len() == 8, "beklenmeyen çıktı boyutu: {}", s.len());
+        // The last two outputs, valence and arousal, are not used.
+        ensure!(s.len() == 10, "beklenmeyen çıktı boyutu: {}", s.len());
+        let s = &s[..8];
         // Model order: Anger, Contempt (unused), Disgust, Fear, Happiness, Neutral, Sadness, Surprise.
         let max = s.iter().copied().fold(f32::MIN, f32::max);
         let e = [4, 6, 0, 7, 3, 2, 5].map(|i: usize| ((s[i] - max) as f64).exp());

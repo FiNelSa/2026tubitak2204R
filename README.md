@@ -88,7 +88,8 @@ too.
 - The stream is drawn only while someone watches.
 - Enrolling keeps only photos with exactly one face and tries again for the others.
 - A scan with one face takes about 0.5 s, and a mood needs two scans before it is spoken. Below 50%
-  confidence the glasses stay silent (`MIN_CONF`).
+  confidence no mood is spoken (`MIN_CONF`); after four such scans the glasses say only who is there.
+- `emo replay <jpg>...` treats pictures as camera frames and prints what would be said.
 - Unknown people are announced as "Bilinmiyor" once `sounds/bilinmiyor.wav` exists (`emo gen-voices`).
 
 ## How accurate are the moods?
@@ -99,6 +100,11 @@ person, expected, measured, confidence. No pictures are stored. The app shows th
 answers, also for only those above the confidence limit, and what each mood was confused with.
 
 Posed expressions are easier than real ones, so say in a report that they were posed.
+
+Measured on 25 December 2026 with 133 posed photos of 19 strangers, run through the whole program on the
+Pi: 70% right (65% with the earlier model and crop), 74% when it was sure. Happy (18 of 19) and surprise
+(17) are reliable; fear (9) and angry (10) are hard. Combining models, or the larger `enet_b2_8`, was
+not better.
 
 ## Voices
 

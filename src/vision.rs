@@ -6,11 +6,13 @@
 //! that a picture must be turned to make a face upright, usually in steps of 45.
 use crate::config::{DETECT_W, FACE_PAD, SCORE_THR};
 use crate::img::{Border, Img, apply, invert, rotation_matrix, warp, warp_within};
-use crate::models::{Detector, Face};
+use crate::models::{Detector, Face, iou};
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 
 const STEP: i32 = 45;
+/// Good enough to compare angles, not to believe that there is a face.
+const LOW_SCORE: f32 = 0.3;
 
 /// A picture turned by some angle, with the matrix that maps its pixels back to the original.
 pub struct View {
@@ -67,11 +69,6 @@ impl Pose {
         Pose { cx: self.cx * k, cy: self.cy * k, w: self.w * k, h: self.h * k, ..self }
     }
 
-    /// The nearest multiple of STEP, 0..360.
-    pub fn step(&self) -> i32 {
-        ((self.angle / STEP as f64).round() as i32 * STEP).rem_euclid(360)
-    }
-
     /// Box around the face as x, y, w, h fractions of a `width` x `height` picture.
     pub fn bounds(&self, width: usize, height: usize) -> [f64; 4] {
         let sideways = (45.0..135.0).contains(&self.angle.abs());
@@ -81,9 +78,20 @@ impl Pose {
     }
 }
 
-/// Cuts one face out of `frame` and levels it.
+/// Cuts one face out of `frame` and levels it, with `FACE_PAD` around it.
 pub fn crop_face(frame: &Img, p: &Pose) -> Option<Img> {
-    let (cw, ch) = (p.w * (1.0 + 2.0 * FACE_PAD), p.h * (1.0 + 2.0 * FACE_PAD));
+    cut_level(frame, p, p.w * (1.0 + 2.0 * FACE_PAD), p.h * (1.0 + 2.0 * FACE_PAD))
+}
+
+/// The levelled face in a tight square, for the emotion model: it reads moods worse from faces that
+/// are squashed to a square or have much around them.
+pub fn crop_square(frame: &Img, p: &Pose) -> Option<Img> {
+    let side = p.w.max(p.h);
+    cut_level(frame, p, side, side)
+}
+
+/// `cw` x `ch` pixels around the face, as far as they are inside the picture.
+fn cut_level(frame: &Img, p: &Pose, cw: f64, ch: f64) -> Option<Img> {
     // Work inside a square around the face; its edge pixels are repeated outwards.
     let half = (cw.hypot(ch).ceil() as i64 + 4) / 2;
     let span = |c: f64, max: usize| {
@@ -114,34 +122,56 @@ fn best_pose(det: &mut Detector, small: &Img, p: &Pose) -> Result<Option<(i32, P
     const SIDE: usize = 160;
     let k = SIDE as f64 / (p.w.max(p.h) * 1.8);
     let mut best = (SCORE_THR, None);
-    for angle in (0..360).step_by(STEP as usize) {
+    let mut scores = [0.0f32; (360 / STEP) as usize];
+    for (i, score) in scores.iter_mut().enumerate() {
+        let angle = i as i32 * STEP;
         let view = View::cut(small, (p.cx, p.cy), angle, k, SIDE, SIDE);
-        for f in det.detect(&view.img, best.0)? {
+        for f in det.detect(&view.img, LOW_SCORE)? {
             // Ignore a neighbour's face at the edge.
             let [x, y, w, h] = f.bbox.map(f64::from);
             let off = (x + w / 2.0 - SIDE as f64 / 2.0).hypot(y + h / 2.0 - SIDE as f64 / 2.0);
-            if off < SIDE as f64 * 0.3 && f.score > best.0 {
+            if off >= SIDE as f64 * 0.3 {
+                continue;
+            }
+            *score = score.max(f.score);
+            if f.score > best.0 {
                 best = (f.score, Some((angle, Pose::new(&f, view.back))));
             }
         }
     }
-    Ok(best.1)
+    Ok(best.1.map(|(angle, pose)| (angle, Pose { angle: tilt(&scores, (angle / STEP) as usize), ..pose })))
+}
+
+/// The face's rotation from its scores at every angle, `best` being the index of the highest. YuNet's
+/// landmarks look upright even on a head tilted by 20 degrees, but the scores on both sides differ:
+/// this is the top of the parabola through them.
+pub fn tilt(scores: &[f32], best: usize) -> f64 {
+    let n = scores.len();
+    let at = |i: usize| scores[i % n] as f64;
+    let (left, top, right) = (at(best + n - 1), at(best), at(best + 1));
+    let bend = 2.0 * top - left - right;
+    let shift = if bend > 1e-6 { ((right - left) / (2.0 * bend)).clamp(-0.5, 0.5) } else { 0.0 };
+    // Small differences are noise; the face is then as straight as it looks.
+    let shift = if shift.abs() < 0.25 { 0.0 } else { shift };
+    let angle = (best as f64 + shift) * STEP as f64;
+    if angle > 180.0 { angle - 360.0 } else { angle }
 }
 
 /// YuNet is unreliable on very large faces: at full size it lost 14 of 30 close-up test faces, at 320 none.
 const RECHECK_SIDE: usize = 320;
 
 pub struct Found {
-    /// Upright face, for the emotion model.
+    /// Upright face in a square, for the emotion model.
     pub crop: Img,
-    /// `crop` at RECHECK_SIDE, with the face detected again in it, for recognition.
+    /// Upright face with some space around it, at most RECHECK_SIDE large, and the face detected again
+    /// in it, for recognition.
     pub small: Img,
     pub face: Face,
     pub bbox: [f64; 4],
     /// Face width and area in DETECT_W pixels.
     pub width: f64,
     pub area: f64,
-    angle: i32,
+    angle: f64,
 }
 
 /// Finds faces and remembers how the camera is turned between scans.
@@ -149,53 +179,101 @@ pub struct Finder {
     pub det: Detector,
     pub angle: i32,
     tried: usize,
+    scans: usize,
+    /// Where someone tilted differently from the others was seen in the last scan.
+    second: Option<i32>,
 }
 
 impl Finder {
     pub fn new(det: Detector) -> Self {
-        Finder { det, angle: 0, tried: 0 }
+        Finder { det, angle: 0, tried: 0, scans: 0, second: None }
     }
 
     /// Looks from the remembered angle. If nobody is there, also tries one other angle, so a newly
-    /// turned camera is noticed within `SEARCH.len()` scans.
+    /// turned camera is noticed within `SEARCH.len()` scans. If somebody is there, now and then also
+    /// looks for others whose heads are tilted too far to be found from that angle.
     pub fn find(&mut self, frame: &Img) -> Result<Vec<Found>> {
         let small = shrink_for_detection(frame);
         let area = small.w.next_multiple_of(32) * small.h.next_multiple_of(32);
-        let mut found = self.look(frame, &small, self.angle, area)?;
+        let mut found = self.look(frame, &small, self.angle, area, &[])?;
         if found.is_empty() {
             let other = self.angle + SEARCH[self.tried % SEARCH.len()];
             self.tried += 1;
-            found = self.look(frame, &small, other, area / 2)?;
+            found = self.look(frame, &small, other, area / 2, &[])?;
+        } else {
+            self.scans += 1;
+            let turn = if self.scans % (2 * SECOND_LOOK) == 0 { STEP } else { -STEP };
+            let due = self.scans % SECOND_LOOK == 0;
+            if let Some(other) = self.second.or(due.then_some(self.angle + turn)) {
+                let more = self.look(frame, &small, other, area / 2, &found)?;
+                self.second = (!more.is_empty()).then_some(other);
+                found.extend(more);
+            }
         }
         if let Some(largest) = found.iter().max_by(|a, b| a.area.total_cmp(&b.area)) {
-            (self.angle, self.tried) = (largest.angle, 0);
+            let turned = next_angle(self.angle, largest.angle);
+            if turned != self.angle && found.len() > 1 {
+                self.second = Some(self.angle); // the others may still be seen best from there
+            }
+            (self.angle, self.tried) = (turned, 0);
         }
         Ok(found)
     }
 
-    fn look(&mut self, frame: &Img, small: &Img, angle: i32, max_area: usize) -> Result<Vec<Found>> {
+    /// Faces seen from `angle` that are not among the `known` ones.
+    fn look(
+        &mut self,
+        frame: &Img,
+        small: &Img,
+        angle: i32,
+        max_area: usize,
+        known: &[Found],
+    ) -> Result<Vec<Found>> {
         let mut out = vec![];
         for seen in poses(&mut self.det, small, angle, max_area)? {
+            let bbox = seen.bounds(small.w, small.h);
+            if known.iter().any(|k| iou(k.bbox, bbox) > 0.2) {
+                continue;
+            }
             let Some((best, pose)) = best_pose(&mut self.det, small, &seen)? else { continue };
             // The first look is sharper, so keep it when its angle was right.
-            let pose = if best == angle.rem_euclid(360) { seen } else { pose };
-            let Some(crop) = crop_face(frame, &pose.scaled(frame.w as f64 / small.w as f64)) else { continue };
+            let pose = if best == angle.rem_euclid(360) { Pose { angle: pose.angle, ..seen } } else { pose };
+            let in_frame = pose.scaled(frame.w as f64 / small.w as f64);
+            let (Some(crop), Some(mood)) = (crop_face(frame, &in_frame), crop_square(frame, &in_frame)) else {
+                continue;
+            };
             let recheck = shrink(&crop, RECHECK_SIDE);
             let again = self.det.detect(&recheck, SCORE_THR)?;
             let Some(face) = again.into_iter().next() else { continue }; // sorted by score
             out.push(Found {
-                crop,
+                crop: mood,
                 small: recheck,
                 face,
                 bbox: pose.bounds(small.w, small.h),
                 width: pose.w,
                 area: pose.w * pose.h,
-                angle: pose.step(),
+                angle: pose.angle,
             });
         }
         Ok(out)
     }
 }
+
+/// The camera angle to remember after seeing the largest face at `face` degrees. One person tilting
+/// their head must not turn the view, or the upright people next to them are no longer found.
+pub fn next_angle(camera: i32, face: f64) -> i32 {
+    const HEAD_TILT: f64 = 35.0;
+    let off = (face - camera as f64 + 180.0).rem_euclid(360.0) - 180.0;
+    if off.abs() <= HEAD_TILT { camera } else { step(face) }
+}
+
+/// The nearest multiple of STEP, 0..360.
+fn step(angle: f64) -> i32 {
+    ((angle / STEP as f64).round() as i32 * STEP).rem_euclid(360)
+}
+
+/// Every this many scans, one goes on to look from a second angle.
+const SECOND_LOOK: usize = 4;
 
 /// Order in which other angles are tried, relative to the last known one: quarter turns first.
 pub const SEARCH: [i32; 7] = [90, 270, 180, 45, 315, 135, 225];

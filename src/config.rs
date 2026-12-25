@@ -11,6 +11,8 @@ pub const EMA_ALPHA: f64 = 0.5;
 pub const MIN_CONF: f64 = 50.0;
 /// Consecutive scans needed to confirm an emotion or a name.
 pub const CONFIRM_N: u32 = 2;
+/// Scans after which a person is announced without a mood when the mood stays unsure.
+pub const UNSURE_N: u32 = 4;
 pub const CLEAR_AFTER: f64 = 8.0;
 /// Seconds of faint noise that wake the sound card. Raise it if first letters are swallowed.
 pub const WAKE_LEAD: f64 = 0.8;

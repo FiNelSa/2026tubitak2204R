@@ -100,6 +100,7 @@ fn delete_dotdot_does_not_touch_the_app_folder() {
 
 // ---------- tracker ----------
 const HAPPY: [f64; 7] = [90.0, 0.0, 0.0, 0.0, 0.0, 0.0, 10.0];
+const FLAT: [f64; 7] = [20.0, 20.0, 20.0, 10.0, 10.0, 10.0, 10.0];
 const SAD: [f64; 7] = [0.0, 100.0, 0.0, 0.0, 0.0, 0.0, 0.0];
 
 fn seen(name: Option<&str>, x: f64, area: f64) -> Seen {
@@ -108,7 +109,7 @@ fn seen(name: Option<&str>, x: f64, area: f64) -> Seen {
 fn spoken(t: &mut Tracker, now: f64, faces: Vec<Seen>, p: [f64; 7]) -> Vec<String> {
     let out = t.scan(now, faces, |_| Some(p));
     t.mark_spoken(&out.pending);
-    out.pending.iter().map(|a| format!("{}:{}", a.name.as_deref().unwrap_or("?"), a.emotion)).collect()
+    out.pending.iter().map(|a| format!("{}:{}", a.name.as_deref().unwrap_or("?"), a.emotion.unwrap_or("-"))).collect()
 }
 
 #[test]
@@ -159,12 +160,53 @@ fn a_person_is_forgotten_after_eight_seconds_away() {
 }
 
 #[test]
-fn weak_emotions_are_not_announced() {
+fn a_person_with_an_unsure_mood_is_announced_once_without_it() {
     let mut t = Tracker::default();
-    let flat = [20.0, 20.0, 20.0, 10.0, 10.0, 10.0, 10.0];
-    for i in 0..4 {
-        assert!(spoken(&mut t, i as f64, vec![seen(None, 0.1, 1.0)], flat).is_empty());
+    let mut said = vec![];
+    for i in 0..8 {
+        said.extend(spoken(&mut t, i as f64, vec![seen(Some("Ali"), 0.1, 1.0)], FLAT));
     }
+    assert_eq!(said, ["Ali:-"]);
+    // The mood follows as soon as it is sure.
+    for i in 8..12 {
+        said.extend(spoken(&mut t, i as f64, vec![seen(Some("Ali"), 0.1, 1.0)], HAPPY));
+    }
+    assert_eq!(said, ["Ali:-", "Ali:happy"]);
+}
+
+#[test]
+fn nobody_is_left_out_when_only_one_mood_is_sure() {
+    let mut t = Tracker::default();
+    let mut said = vec![];
+    for i in 0..8 {
+        let two = vec![seen(Some("Ali"), 0.1, 9.0), seen(Some("Can"), 0.6, 1.0)];
+        let out = t.scan(i as f64, two, |face| Some(if face == 0 { HAPPY } else { FLAT }));
+        t.mark_spoken(&out.pending);
+        said.extend(out.pending.iter().map(|a| (a.name.clone().unwrap(), a.emotion)));
+    }
+    assert_eq!(said, [("Ali".to_string(), Some("happy")), ("Can".to_string(), None)]);
+}
+
+#[test]
+fn a_known_person_is_not_called_unknown_after_a_missed_scan() {
+    let mut t = Tracker::default();
+    let mut said = vec![];
+    for i in 0..8 {
+        let faces = if i % 2 == 0 { vec![seen(Some("Ali"), 0.1, 1.0)] } else { vec![] };
+        said.extend(spoken(&mut t, i as f64, faces, HAPPY));
+    }
+    assert_eq!(said, ["Ali:happy"]);
+}
+
+#[test]
+fn someone_already_announced_is_not_repeated_when_the_mood_gets_unsure() {
+    let mut t = Tracker::default();
+    let mut said = vec![];
+    for i in 0..12 {
+        let p = if i < 4 { HAPPY } else { FLAT };
+        said.extend(spoken(&mut t, i as f64, vec![seen(Some("Ali"), 0.1, 1.0)], p));
+    }
+    assert_eq!(said, ["Ali:happy"]);
 }
 
 // ---------- audio ----------
@@ -308,9 +350,48 @@ fn the_crop_puts_the_chin_down_whatever_the_rotation() {
 fn a_sideways_face_has_a_sideways_box_and_a_rounded_angle() {
     let p = Pose { cx: 50.0, cy: 50.0, w: 20.0, h: 40.0, angle: -80.0 };
     assert_eq!(p.bounds(100, 100), [0.3, 0.4, 0.4, 0.2]);
-    assert_eq!(p.step(), 270);
-    assert_eq!(Pose { angle: 178.0, ..p }.step(), 180);
-    assert_eq!(Pose { angle: -10.0, ..p }.step(), 0);
+}
+
+#[test]
+fn a_tilt_between_two_steps_is_read_from_the_scores() {
+    use crate::vision::tilt;
+    let with = |around: &[(usize, f32)]| {
+        let mut s = [0.0f32; 8];
+        around.iter().for_each(|(i, v)| s[*i] = *v);
+        s
+    };
+    assert_eq!(tilt(&with(&[(7, 0.7), (0, 0.9), (1, 0.7)]), 0), 0.0);
+    assert_eq!(tilt(&with(&[(7, 0.69), (0, 0.9), (1, 0.7)]), 0), 0.0, "noise");
+    let t = tilt(&with(&[(7, 0.5), (0, 0.9), (1, 0.88)]), 0);
+    assert!((15.0..=22.5).contains(&t), "{t}");
+    let t = tilt(&with(&[(6, 0.5), (7, 0.9), (0, 0.88)]), 7);
+    assert!((-30.0..=-22.5).contains(&t), "{t}");
+}
+
+#[test]
+fn the_mood_crop_is_square() {
+    let mut frame = Img::new(400, 400);
+    frame.fill_rect(150, 130, 250, 270, [255; 3]);
+    let crop = crate::vision::crop_square(&frame, &Pose { cx: 200.0, cy: 200.0, w: 100.0, h: 140.0, angle: 0.0 });
+    let crop = crop.unwrap();
+    assert!(crop.w.abs_diff(140) <= 1 && crop.h.abs_diff(140) <= 1, "{} {}", crop.w, crop.h);
+}
+
+#[test]
+fn a_tilted_head_does_not_turn_the_camera_but_a_turned_camera_does() {
+    use crate::vision::next_angle;
+    for (camera, face, want) in [
+        (0, -30.0, 0), // only a tilted head
+        (0, 34.0, 0),
+        (315, -20.0, 315),
+        (180, -170.0, 180),
+        (0, -80.0, 270),
+        (0, 178.0, 180),
+        (0, 44.0, 45),
+        (315, 5.0, 0),
+    ] {
+        assert_eq!(next_angle(camera, face), want, "{camera} {face}");
+    }
 }
 
 // ---------- ONNX patch ----------

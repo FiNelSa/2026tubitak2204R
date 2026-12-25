@@ -1,5 +1,5 @@
 //! Per-person state across scans: smooths emotions and decides what is worth saying.
-use crate::config::{CLEAR_AFTER, CONFIRM_N, EMA_ALPHA, MIN_CONF};
+use crate::config::{CLEAR_AFTER, CONFIRM_N, EMA_ALPHA, MIN_CONF, UNSURE_N};
 use std::collections::HashMap;
 
 pub const EMOTIONS: [&str; 7] = ["happy", "sad", "angry", "surprise", "fear", "disgust", "neutral"];
@@ -26,7 +26,8 @@ pub struct Live {
 pub struct Announcement {
     key: String,
     pub name: Option<String>,
-    pub emotion: &'static str,
+    /// None while the mood is unsure: then only the person is announced.
+    pub emotion: Option<&'static str>,
 }
 
 pub struct Scan {
@@ -40,7 +41,8 @@ struct Identity {
     candidate: Option<usize>,
     candidate_n: u32,
     name_n: u32,
-    last_spoken: Option<(Option<String>, &'static str)>,
+    seen_n: u32,
+    last_spoken: Option<(Option<String>, Option<&'static str>)>,
     last_seen: f64,
     last_scan: u64,
 }
@@ -79,9 +81,12 @@ impl Tracker {
             });
             let p = self.people.entry(key.clone()).or_default();
             if s.name.is_some() {
-                p.name_n = if p.last_scan + 1 == self.scan { p.name_n + 1 } else { 1 };
+                // One missed scan in between does not count against a person.
+                p.name_n = if p.last_scan + 2 >= self.scan { p.name_n + 1 } else { 1 };
             }
+            p.seen_n += 1;
             (p.last_seen, p.last_scan) = (now, self.scan);
+            let recognised = s.name.is_some();
             let person = s.name.filter(|_| p.name_n >= CONFIRM_N);
 
             let Some(raw) = probs(i) else { continue };
@@ -94,15 +99,22 @@ impl Tracker {
             let emotion = EMOTIONS[t];
             out.live.push(Live { bbox: s.bbox, person: person.clone(), emotion, key: key.clone(), conf: ema[t] });
 
+            // A recognised name still needs a second scan; do not call this person unknown meanwhile.
+            let settled = person.is_some() || !recognised;
             if ema[t] < MIN_CONF {
                 (p.candidate, p.candidate_n) = (None, 0);
+                // Nobody is left out: without a sure mood, at least say who is there, once.
+                let new = p.last_spoken.as_ref().is_none_or(|(name, _)| person.is_some() && *name != person);
+                if p.seen_n >= UNSURE_N && new && settled {
+                    out.pending.push(Announcement { key, name: person, emotion: None });
+                }
                 continue;
             }
             p.candidate_n = if p.candidate == Some(t) { p.candidate_n + 1 } else { 1 };
             p.candidate = Some(t);
-            let changed = p.last_spoken.as_ref() != Some(&(person.clone(), emotion));
-            if p.candidate_n >= CONFIRM_N && changed {
-                out.pending.push(Announcement { key, name: person, emotion });
+            let changed = p.last_spoken.as_ref() != Some(&(person.clone(), Some(emotion)));
+            if p.candidate_n >= CONFIRM_N && changed && settled {
+                out.pending.push(Announcement { key, name: person, emotion: Some(emotion) });
             }
         }
         out

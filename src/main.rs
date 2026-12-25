@@ -37,6 +37,7 @@ const HELP: &str = "kullanım: emo <komut>
   gen-voices          sounds/ klasörünü üretir (Wi-Fi gerekir)
   enroll [isim]       kişiyi fotoğraflar, sonra faces/ klasöründen herkesi yeniden öğrenir
   analyze <jpg>...    fotoğrafları inceler, JSON yazar
+  replay <jpg>...     fotoğrafları kamera görüntüsü gibi işler, söylenecekleri yazar
 Veri klasörü: EMO_HOME, yoksa çalışma klasörü.";
 
 /// ONNX Runtime allows one environment per process, so it is created once and shared.
@@ -103,7 +104,7 @@ fn detect(base: &Path) -> Result<()> {
             std::process::exit(1); // systemd starts it again
         };
         seq = n;
-        let scan = scan(base, &jpeg, &mut finder, &mut recognizer, &mut emotion, &mut db, &mut tracker, clock);
+        let scan = scan(base, &jpeg, &mut finder, &mut recognizer, &mut emotion, &mut db, &mut tracker, clock.elapsed().as_secs_f64());
         match scan {
             Ok((scan, largest)) => {
                 shared.set_labels(scan.live, finder.angle);
@@ -133,7 +134,7 @@ fn scan(
     emotion: &mut EmotionModel,
     db: &mut store::FaceDb,
     tracker: &mut Tracker,
-    clock: Instant,
+    now: f64,
 ) -> Result<(tracker::Scan, Option<tracker::Probs>)> {
     let start = Instant::now();
     let frame = Img::decode(jpeg, None)?;
@@ -158,7 +159,7 @@ fn scan(
     for (f, v) in found.iter().zip(who?) {
         seen.push(Seen { name: db.identify(&v), bbox: f.bbox, area: f.area });
     }
-    let scan = tracker.scan(clock.elapsed().as_secs_f64(), seen, |i| moods[i]);
+    let scan = tracker.scan(now, seen, |i| moods[i]);
     let largest = (0..found.len()).max_by(|a, b| found[*a].area.total_cmp(&found[*b].area));
     for l in &scan.live {
         let far = found.iter().find(|f| f.bbox == l.bbox).map_or(0.0, metres);
@@ -168,15 +169,43 @@ fn scan(
 }
 
 fn announce(speaker: &mut audio::Speaker, tracker: &mut Tracker, pending: &[tracker::Announcement]) {
-    let mut words = vec![];
-    for a in pending {
-        let who = a.name.as_ref().map_or("bilinmiyor".into(), |n| format!("name_{n}"));
-        words.extend([who].into_iter().filter(|w| speaker.has(w)));
-        words.push(a.emotion.into());
-    }
+    let words = sentence(pending, |w| speaker.has(w));
     if !words.is_empty() && speaker.speak(&words) {
         tracker.mark_spoken(pending);
     }
+}
+
+/// The sound files that say `pending`. Names without a sound are left out.
+fn sentence(pending: &[tracker::Announcement], has: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut words = vec![];
+    for a in pending {
+        let who = a.name.as_ref().map_or("bilinmiyor".into(), |n| format!("name_{n}"));
+        words.extend([who].into_iter().filter(|w| has(w)));
+        words.extend(a.emotion.map(String::from));
+    }
+    words
+}
+
+/// Treats the photos as one scan after another and prints what would be said, without sound.
+fn replay(base: &Path, paths: &[String]) -> Result<()> {
+    let env = environment()?;
+    let mut finder = vision::Finder::new(Detector::load(&env, base, THREADS)?);
+    let mut recognizer = Recognizer::load(&env, base, THREADS)?;
+    let mut emotion = EmotionModel::load(&env, THREADS)?;
+    let mut db = store::FaceDb::open(base)?;
+    let (mut tracker, mut last) = (Tracker::default(), f64::MIN);
+    for (i, path) in paths.iter().enumerate() {
+        let (jpeg, now) = (std::fs::read(path)?, i as f64 * PERIOD);
+        let (scan, _) =
+            scan(base, &jpeg, &mut finder, &mut recognizer, &mut emotion, &mut db, &mut tracker, now)?;
+        let words = sentence(&scan.pending, |_| true);
+        if !words.is_empty() && now - last >= SPEAK_GAP {
+            println!("SÖYLENİR {i}: {}", words.join(" "));
+            tracker.mark_spoken(&scan.pending);
+            last = now;
+        }
+    }
+    Ok(())
 }
 
 /// One JSON line per photo; tests/rotation.py scores it.
@@ -228,6 +257,7 @@ fn main() -> Result<()> {
         Some("gen-voices") => tts::generate_all(&base),
         Some("enroll") => mgmt::enroll_cli(&base, args.get(1).map(String::as_str)),
         Some("analyze") => analyze(&base, &args[1..]),
+        Some("replay") => replay(&base, &args[1..]),
         _ => bail!("{HELP}"),
     }
 }
