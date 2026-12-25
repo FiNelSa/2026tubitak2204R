@@ -1,7 +1,7 @@
 # Sosyal Gözlük, Rust version (Raspberry Pi 4)
 
 Finds faces with the camera, recognises people, and says their mood in Turkish. It replaces the
-Python services on the Pi. The Android app is unchanged and works with either version.
+Python services on the Pi. The phone app is in [`android/`](android).
 
 ## Install or update
 
@@ -14,8 +14,7 @@ bash ~/app/update.sh          # asks; without a terminal it keeps the current on
 ```
 
 Both versions share the data in `~/app` (`faces.json`, `faces/`, `sounds/`, `backups/`,
-`distance.json`), so switching loses nothing. The phone app (APK) is
-attached to the versioned releases.
+`distance.json`), so switching loses nothing.
 
 ## Develop
 
@@ -30,6 +29,25 @@ To ship a change, push it to `main`. GitHub tests and builds it (`.github/workfl
 
 On the Pi, from `~/app`: `~/app-rust/bin/emo` lists the commands. Logs: `journalctl -u emo -f`.
 
+## Phone app
+
+Kotlin, in `android/`. It talks to the Pi over Bluetooth and shows the camera and photos over Wi-Fi.
+While the Pi photographs a person, the detector (and its camera page) is stopped, so the program
+serves `/frame.jpg` itself until the photos are taken.
+
+```bash
+cd android && ./gradlew :app:testDebugUnitTest :app:assembleDebug
+```
+
+To release it, raise `versionCode` and `versionName` in `app/build.gradle.kts`, build the debug APK
+**on the PC that built the earlier ones** (phones refuse an update signed with another key), and
+attach it to a release:
+
+- The tag must be `v<versionCode>`, for example `v6`; the app's updater ignores tags like `v1.0.0`.
+- It must be the repo's *latest* release and contain the APK.
+
+App 1.4 and older look for updates in the Python repo, so 1.5 must be released there too.
+
 ## Code
 
 | File | Job |
@@ -41,7 +59,7 @@ On the Pi, from `~/app`: `~/app-rust/bin/emo` lists the commands. Logs: `journal
 | `vision.rs` | find faces at any rotation and turn them upright |
 | `tracker.rs` | smoothing and deciding what to say |
 | `audio.rs`, `tts.rs` | playing and creating voice files |
-| `store.rs`, `mgmt.rs` | known faces; add, rename, delete, backup |
+| `store.rs`, `mgmt.rs` | known faces; add, rename, delete, backup; shutdown |
 | `bt.rs`, `stream.rs`, `wifi.rs` | phone commands, camera stream and photos, Wi-Fi |
 
 ## Differences from Python

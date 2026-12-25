@@ -1,0 +1,15 @@
+<resources>
+    <color name="bg">#10131C</color>
+    <color name="bg_top">#1D2333</color>
+    <color name="bg_bottom">#0C0E14</color>
+    <color name="glass">#D9262B3A</color>
+    <color name="glass_stroke">#384F607F</color>
+    <color name="surface">#1C1C1E</color>
+    <color name="label">#FFFFFF</color>
+    <color name="secondary">#AEAEB2</color>
+    <color name="separator">#38383A</color>
+    <color name="accent">#409CFF</color>
+    <color name="danger">#FF6961</color>
+    <color name="ok">#30D158</color>
+    <bool name="light_bars">false</bool>
+</resources>
