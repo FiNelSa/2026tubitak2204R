@@ -35,13 +35,13 @@
     <string name="save">Save</string>
     <string name="cancel">Cancel</string>
     <string name="confirm_delete">Delete %1$s?</string>
-    <string name="confirm_delete_msg">You can undo this from “Undo Last Change” in the menu.</string>
+    <string name="confirm_delete_msg">“Delete” can be undone with “Undo Last Change” in the menu. “Delete Forever” also deletes the backups.</string>
     <string name="refresh">Refresh List</string>
     <string name="retrain">Retrain</string>
     <string name="rollback">Undo Last Change</string>
     <string name="log">Log</string>
     <string name="close">Close</string>
-    <string name="busy_add">Look at the camera and slowly turn your head. Takes at least 16 seconds.</string>
+    <string name="busy_add">Look at the camera and slowly turn your head. Takes about half a minute.</string>
     <string name="busy">Working…</string>
     <string name="done">Done</string>
     <string name="failed">Operation failed: %1$s</string>
@@ -98,6 +98,42 @@
     <string name="update_pi_done">The glasses have been updated.</string>
     <string name="update_pi_reverted">The new version did not work. The Pi went back to the earlier one.</string>
     <string name="update_pi_unknown">Could not reconnect to the glasses. Wait a minute, then tap Connect.</string>
+    <string name="forget">Delete Forever</string>
+    <string name="confirm_forget">Delete %1$s forever?</string>
+    <string name="confirm_forget_msg">Photos, voice and every backup are deleted. This cannot be undone.</string>
+    <string name="deleted_people">Deleted People</string>
+    <string name="deleted_none">No deleted people in the backups</string>
+    <string name="deleted_msg">These people were deleted, but their photos are still in the backups: %1$s\n\nDelete them forever? This cannot be undone.</string>
+    <string name="capture_wait">Getting ready… Look at the camera.</string>
+    <string name="capture_progress">Photo %1$s\nSlowly turn your head.</string>
+    <string name="capture_no_face">Photo %1$s\nNo face visible, or more than one person.</string>
+    <string name="mood_test">Mood Test</string>
+    <string name="mood_start">New Test</string>
+    <string name="mood_results">Results</string>
+    <string name="mood_begin">Start</string>
+    <string name="mood_help">The person makes 7 expressions and the glasses measure each one. Only the results are stored, no photos. You can use a code such as K1 instead of a real name.</string>
+    <string name="mood_step">%1$s: %2$d/%3$d</string>
+    <string name="mood_make">Make this expression and look at the camera:\n\n%1$s</string>
+    <string name="mood_measure">Measure</string>
+    <string name="mood_hold">Measuring… Keep the expression:\n\n%1$s</string>
+    <string name="mood_retry">%1$s\n\n%2$s</string>
+    <string name="mood_right">Right ✓\n\nMeasured: %1$s (%2$d%%)</string>
+    <string name="mood_wrong">Wrong ✗\n\nMeasured: %1$s (%2$d%%)</string>
+    <string name="mood_next">Next</string>
+    <string name="mood_none">No tests yet.</string>
+    <string name="mood_summary">%1$d readings, %2$d people\nRight: %3$d/%1$d (%4$d%%)\nWhen sure (at least %5$d%%): %6$d/%7$d (%8$d%%)</string>
+    <string name="mood_clear">Delete Results</string>
+    <string name="mood_clear_msg">All mood test results are deleted. This cannot be undone.</string>
+    <string name="share">Share</string>
+    <string-array name="mood_names">
+        <item>Happy</item>
+        <item>Sad</item>
+        <item>Angry</item>
+        <item>Surprised</item>
+        <item>Afraid</item>
+        <item>Disgusted</item>
+        <item>Neutral</item>
+    </string-array>
     <string name="lang_en">English</string>
     <string name="lang_tr">Türkçe</string>
 </resources>

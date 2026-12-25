@@ -27,8 +27,8 @@ class CamActivity : AppCompatActivity() {
             finish()
             return
         }
-        poller = FramePoller(ip) {
-            ui.camImage.setImageBitmap(it)
+        poller = FramePoller(PiWeb(ip, intent.getStringExtra("key").orEmpty())) {
+            ui.camImage.setImageBitmap(it.image)
             ui.camConnecting.visibility = View.GONE
             ui.camLivePill.visibility = View.VISIBLE
         }

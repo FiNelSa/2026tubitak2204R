@@ -51,7 +51,7 @@ pub struct Tracker {
     scan: u64,
 }
 
-fn top(p: &Probs) -> usize {
+pub fn top(p: &Probs) -> usize {
     (0..p.len()).fold(0, |best, i| if p[i] > p[best] { i } else { best })
 }
 

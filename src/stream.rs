@@ -1,14 +1,14 @@
 //! Live camera and photo gallery over Wi-Fi (HTTP, port 8080).
 //!
-//! There is no password: anyone on the same network can use it.
+//! Every request needs the key from `stream_key`, which the phone app gets over Bluetooth.
 use crate::camera::Camera;
 use crate::config::{STREAM_DETECT_W, STREAM_PORT};
 use crate::img::Img;
 use crate::mgmt;
 use crate::models::{Detector, iou};
-use crate::store::{FaceDb, safe_component};
-use crate::tracker::Live;
-use crate::vision::{photos, poses};
+use crate::store::{FaceDb, safe_component, stream_key};
+use crate::tracker::{Live, Probs};
+use crate::vision::{photos, poses, shrink};
 use ab_glyph::{Font, FontVec, ScaleFont, point};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
@@ -32,6 +32,9 @@ struct Output {
 
 pub struct Shared {
     base: PathBuf,
+    key: String,
+    /// Number of the newest scan and the mood of its largest face, before smoothing.
+    mood: Mutex<(u64, Option<Probs>)>,
     labels: Mutex<Option<(Instant, Vec<Live>)>>,
     /// How the camera is turned, found by the scan loop.
     angle: AtomicI32,
@@ -41,15 +44,22 @@ pub struct Shared {
 }
 
 impl Shared {
-    pub fn new(base: &Path) -> Arc<Self> {
-        Arc::new(Shared {
+    pub fn new(base: &Path) -> Result<Arc<Self>> {
+        Ok(Arc::new(Shared {
             base: base.into(),
+            key: stream_key(base)?,
+            mood: Mutex::default(),
             labels: Mutex::default(),
             angle: AtomicI32::new(0),
             output: Mutex::default(),
             changed: Condvar::new(),
             clients: AtomicUsize::new(0),
-        })
+        }))
+    }
+
+    pub fn set_mood(&self, probs: Option<Probs>) {
+        let mut mood = self.mood.lock().unwrap();
+        *mood = (mood.0 + 1, probs);
     }
 
     pub fn set_labels(&self, live: Vec<Live>, angle: i32) {
@@ -120,17 +130,35 @@ fn draw_label(img: &mut Img, font: &FontVec, text: &str, x: i32, y: i32) {
     }
 }
 
+/// Where a box (x, y, w, h as fractions) ends up when the picture is turned clockwise.
+pub fn turn_box([x, y, w, h]: [f64; 4], quarter_turns: u8) -> [f64; 4] {
+    match quarter_turns % 4 {
+        0 => [x, y, w, h],
+        1 => [1.0 - y - h, x, h, w],
+        2 => [1.0 - x - w, 1.0 - y - h, w, h],
+        _ => [y, 1.0 - x - w, h, w],
+    }
+}
+
+/// Splits the camera's angle into clockwise quarter turns for the picture and the rest.
+pub fn split_angle(angle: i32) -> (u8, i32) {
+    let quarters = (angle as f64 / 90.0).round() as i32;
+    ((-quarters).rem_euclid(4) as u8, angle - quarters * 90)
+}
+
 fn render(shared: &Shared, det: &mut Detector, font: Option<&FontVec>, jpeg: &[u8]) -> Result<Vec<u8>> {
-    let mut img = Img::decode(jpeg, Some(JpegScale::Half))?;
-    let small = img.resize(STREAM_DETECT_W, img.h * STREAM_DETECT_W / img.w);
+    // Turn the picture itself upright, so that people and labels can be read.
+    let (turns, angle) = split_angle(shared.angle.load(Relaxed));
+    let mut img = Img::decode(jpeg, Some(JpegScale::Half))?.rotate90(turns);
+    let small = shrink(&img, STREAM_DETECT_W);
     let area = small.w * small.h.next_multiple_of(32);
-    let faces = poses(det, &small, shared.angle.load(Relaxed), area)?;
+    let faces = poses(det, &small, angle, area)?;
     let boxes: Vec<[f64; 4]> = faces.iter().map(|f| f.bounds(small.w, small.h)).collect();
     let live = match &*shared.labels.lock().unwrap() {
         Some((t, live)) if t.elapsed() < Duration::from_secs(5) => live.clone(),
         _ => vec![],
     };
-    let matches = match_labels(&boxes, &live.iter().map(|l| l.bbox).collect::<Vec<_>>());
+    let matches = match_labels(&boxes, &live.iter().map(|l| turn_box(l.bbox, turns)).collect::<Vec<_>>());
     let pixels: Vec<[i32; 4]> = boxes
         .iter()
         .map(|b| [b[0] * img.w as f64, b[1] * img.h as f64, b[2] * img.w as f64, b[3] * img.h as f64].map(|v| v as i32))
@@ -203,10 +231,48 @@ pub fn photo_target(_base: &Path, url: &str) -> Option<(String, Option<String>)>
     }
 }
 
+struct Request {
+    method: String,
+    /// Without the part after `?`.
+    path: String,
+    key: String,
+}
+
+/// The key may be a header (phone app) or `?key=` (browser).
+fn read_request(s: &TcpStream) -> Result<Request> {
+    let mut lines = BufReader::new(s.try_clone()?.take(16 * 1024)).lines();
+    let first = lines.next().context("boş istek")??;
+    let mut words = first.split(' ');
+    let (method, url) = (words.next().unwrap_or(""), words.next().unwrap_or("/"));
+    let (path, query) = url.split_once('?').unwrap_or((url, ""));
+    let mut key = query.split('&').find_map(|q| q.strip_prefix("key=")).unwrap_or("").to_string();
+    for line in lines {
+        let line = line?;
+        if line.is_empty() {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':')
+            && name.eq_ignore_ascii_case("X-Key")
+        {
+            key = value.trim().into();
+        }
+    }
+    Ok(Request { method: method.into(), path: path.into(), key })
+}
+
 fn respond(s: &mut TcpStream, code: &str, kind: &str, body: &[u8]) -> Result<()> {
+    respond_with(s, code, kind, "", body)
+}
+
+fn forbidden(s: &mut TcpStream) -> Result<()> {
+    respond(s, "403 Forbidden", "text/plain; charset=utf-8", "Anahtar gerekli: uygulamayı güncelleyin.".as_bytes())
+}
+
+/// `headers`: more header lines, each ending in CRLF.
+fn respond_with(s: &mut TcpStream, code: &str, kind: &str, headers: &str, body: &[u8]) -> Result<()> {
     write!(
         s,
-        "HTTP/1.1 {code}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {code}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n{headers}Cache-Control: no-store\r\nConnection: close\r\n\r\n",
         body.len()
     )?;
     Ok(s.write_all(body)?)
@@ -245,21 +311,21 @@ fn faces(shared: &Shared, s: &mut TcpStream, method: &str, url: &str) -> Result<
 fn client(shared: &Shared, mut s: TcpStream) -> Result<()> {
     s.set_read_timeout(Some(Duration::from_secs(10)))?;
     s.set_write_timeout(Some(Duration::from_secs(10)))?;
-    let mut lines = BufReader::new(s.try_clone()?.take(16 * 1024)).lines();
-    let request = lines.next().context("boş istek")??;
-    for line in lines {
-        if line?.is_empty() {
-            break;
-        }
+    let request = read_request(&s)?;
+    if request.key != shared.key {
+        return forbidden(&mut s);
     }
-    let mut words = request.split(' ');
-    let (method, url) = (words.next().unwrap_or(""), words.next().unwrap_or("/"));
+    let (method, url) = (request.method.as_str(), request.path.as_str());
     match (method, url) {
         ("GET" | "DELETE", u) if u == "/faces" || u.starts_with("/faces/") => faces(shared, &mut s, method, u),
         ("GET", "/frame.jpg" | "/frame") => match shared.picture(0) {
             Some((_, jpeg)) => respond(&mut s, "200 OK", "image/jpeg", &jpeg),
             None => respond(&mut s, "503 Service Unavailable", "text/plain", b""),
         },
+        ("GET", "/mood") => {
+            let (scan, probs) = *shared.mood.lock().unwrap();
+            respond_json(&mut s, "200 OK", &json!({"scan": scan, "probs": probs}))
+        }
         ("GET", "/stream") => {
             s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")?;
             let mut seq = 0;
@@ -275,17 +341,18 @@ fn client(shared: &Shared, mut s: TcpStream) -> Result<()> {
             &mut s,
             "200 OK",
             "text/html; charset=utf-8",
-            b"<!doctype html><title>Sosyal Gozluk kamera</title><img src=/stream style='width:100%;background:#000'>",
+            format!("<!doctype html><title>Sosyal Gozluk kamera</title><img src='/stream?key={}' style='width:100%;background:#000'>", shared.key).as_bytes(),
         ),
         _ => respond(&mut s, "501 Not Implemented", "text/plain", b""),
     }
 }
 
-/// Runs `work` while `/frame.jpg` answers with pictures from `frame`. Taking photos stops the
+/// Runs `work` while `/frame.jpg` answers with header lines and pictures from `frame`. Taking photos stops the
 /// detector and its server, so this is how the phone still sees the camera meanwhile.
 pub fn with_preview<T>(
     listener: std::io::Result<TcpListener>,
-    frame: impl Fn() -> Option<Vec<u8>> + Sync,
+    key: &str,
+    frame: impl Fn() -> Option<(String, Vec<u8>)> + Sync,
     work: impl FnOnce() -> T,
 ) -> T {
     /// Also stops the server if `work` panics; otherwise the scope would wait forever.
@@ -310,7 +377,7 @@ pub fn with_preview<T>(
             let listener = listener;
             while !done.load(Relaxed) {
                 match listener.accept() {
-                    Ok((s, _)) => drop(preview_client(s, &frame)), // the phone simply asks again
+                    Ok((s, _)) => drop(preview_client(s, key, &frame)), // the phone simply asks again
                     Err(_) => std::thread::sleep(Duration::from_millis(20)),
                 }
             }
@@ -319,20 +386,17 @@ pub fn with_preview<T>(
     })
 }
 
-fn preview_client(mut s: TcpStream, frame: impl Fn() -> Option<Vec<u8>>) -> Result<()> {
+fn preview_client(mut s: TcpStream, key: &str, frame: impl Fn() -> Option<(String, Vec<u8>)>) -> Result<()> {
     s.set_nonblocking(false)?;
     s.set_read_timeout(Some(Duration::from_secs(1)))?;
     s.set_write_timeout(Some(Duration::from_secs(1)))?;
-    let mut lines = BufReader::new(s.try_clone()?.take(16 * 1024)).lines();
-    let request = lines.next().context("boş istek")??;
-    for line in lines {
-        if line?.is_empty() {
-            break;
-        }
+    let request = read_request(&s)?;
+    if request.key != key {
+        return forbidden(&mut s);
     }
-    let wanted = request.starts_with("GET /frame.jpg ");
+    let wanted = request.method == "GET" && request.path == "/frame.jpg";
     match wanted.then(frame).flatten() {
-        Some(jpeg) => respond(&mut s, "200 OK", "image/jpeg", &jpeg),
+        Some((headers, jpeg)) => respond_with(&mut s, "200 OK", "image/jpeg", &headers, &jpeg),
         None => respond(&mut s, "503 Service Unavailable", "text/plain", b""),
     }
 }

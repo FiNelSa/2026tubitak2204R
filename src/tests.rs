@@ -389,9 +389,18 @@ fn only_a_successful_answer_turns_the_pi_off_or_updates_it() {
 fn protocol_rejects_path_tricks_before_doing_anything() {
     let d = tempfile::tempdir().unwrap();
     fs::create_dir_all(d.path().join("faces")).unwrap();
-    for line in
-        ["DELETE ..", "ENROLL ../x", "ADD_PHOTO ..", "RENAME .. a", "RENAME a ../b", "VOICE ../x", "ROLLBACK .."]
-    {
+    for line in [
+        "DELETE ..",
+        "FORGET ..",
+        "MOOD_TEST happy ../x",
+        "MOOD_TEST xx Ali",
+        "ENROLL ../x",
+        "ADD_PHOTO ..",
+        "RENAME .. a",
+        "RENAME a ../b",
+        "VOICE ../x",
+        "ROLLBACK ..",
+    ] {
         assert!(crate::bt::handle(d.path(), line).starts_with("ERR "), "{line}");
     }
     assert!(!d.path().join("backups").exists(), "nothing may run for a bad name");
@@ -414,7 +423,90 @@ fn restoring_a_backup_brings_back_faces_and_photos() {
     assert!(!p.join("faces/Yeni").exists());
 }
 
+// ---------- privacy ----------
+#[test]
+fn the_camera_key_is_random_private_and_stays_the_same() {
+    use std::os::unix::fs::PermissionsExt;
+    let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let key = crate::store::stream_key(a.path()).unwrap();
+    assert_eq!(crate::store::stream_key(a.path()).unwrap(), key);
+    assert_ne!(crate::store::stream_key(b.path()).unwrap(), key);
+    assert_eq!(fs::metadata(a.path().join("stream.key")).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(fs::read_dir(a.path()).unwrap().count(), 1, "no temporary file may be left");
+}
+
+#[test]
+fn old_backups_are_dropped() {
+    let d = tempfile::tempdir().unwrap();
+    for i in 0..14 {
+        fs::create_dir_all(d.path().join(format!("backups/faces-20260101-0000{i:02}"))).unwrap();
+    }
+    fs::create_dir_all(d.path().join("backups/benim")).unwrap(); // not ours
+    let newest = crate::mgmt::backup(d.path()).unwrap();
+    let left = crate::mgmt::backups(d.path());
+    assert_eq!(left.len(), 11);
+    assert!(left.contains(&"benim".into()) && left.contains(&newest));
+    assert!(left.contains(&"faces-20260101-000013".into()) && !left.contains(&"faces-20260101-000004".into()));
+}
+
+#[test]
+fn deleted_people_can_be_removed_from_the_backups_too() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    fs::write(p.join("faces.json"), r#"{"Ali": [[1.0]], "Can": [[2.0]], "Ece": [[3.0]]}"#).unwrap();
+    for name in ["Ali", "Can", "Ece"] {
+        fs::create_dir_all(p.join("faces").join(name)).unwrap();
+        fs::write(p.join("faces").join(name).join("1.jpg"), "x").unwrap();
+    }
+    let backup = p.join("backups").join(crate::mgmt::backup(p).unwrap());
+    let mut db = FaceDb::open(p).unwrap();
+    db.delete("Can").unwrap();
+    db.delete("Ece").unwrap();
+    assert_eq!(crate::mgmt::deleted_people(p).unwrap().to_string(), r#"{"names":["Can","Ece"]}"#);
+    assert!(backup.join("faces/Can/1.jpg").exists(), "looking must not delete");
+
+    crate::mgmt::forget_deleted(p).unwrap();
+    assert_eq!(crate::mgmt::deleted_people(p).unwrap().to_string(), r#"{"names":[]}"#);
+    assert_eq!(fs::read_to_string(backup.join("faces.json")).unwrap(), r#"{"Ali":[[1.0]]}"#);
+    assert!(backup.join("faces/Ali/1.jpg").exists() && !backup.join("faces/Can").exists());
+    assert!(p.join("faces/Ali/1.jpg").exists() && FaceDb::open(p).unwrap().contains("Ali"));
+}
+
+// ---------- mood test ----------
+#[test]
+fn mood_results_count_right_and_sure_readings() {
+    let d = tempfile::tempdir().unwrap();
+    assert_eq!(crate::moodtest::results(d.path()).unwrap()["tests"], 0);
+    let rows = "time,person,expected,measured,confidence\nt,K1,happy,happy,90.0\nt,K1,sad,neutral,40.0\n\
+                t,K2,sad,sad,70.5\nt,K2,sad,angry,60.0\n";
+    fs::write(d.path().join("mood-tests.csv"), rows).unwrap();
+    let r = crate::moodtest::results(d.path()).unwrap();
+    assert_eq!([&r["tests"], &r["right"], &r["people"], &r["sure"], &r["sure_right"]], [4, 2, 2, 3, 2]);
+    assert_eq!(r["said"]["sad"].to_string(), r#"{"angry":1,"neutral":1,"sad":1}"#);
+}
+
 // ---------- HTTP ----------
+#[test]
+fn an_upside_down_picture_is_turned_with_its_boxes() {
+    use crate::stream::{split_angle, turn_box};
+    for (angle, want) in [(0, (0, 0)), (180, (2, 0)), (90, (3, 0)), (270, (1, 0)), (315, (0, -45)), (45, (3, -45))] {
+        assert_eq!(split_angle(angle), want, "{angle}");
+    }
+    // The box must land where rotate90 moves the pixels.
+    for turns in 0..4 {
+        let mut img = Img::new(40, 20);
+        img.fill_rect(4, 2, 12, 6, [255; 3]);
+        let r = img.rotate90(turns);
+        let [x, y, w, h] = turn_box([0.1, 0.1, 0.2, 0.2], turns);
+        let (x, y, w, h) = (x * r.w as f64, y * r.h as f64, w * r.w as f64, h * r.h as f64);
+        for (i, px) in r.data.chunks_exact(3).enumerate() {
+            let (cx, cy) = ((i % r.w) as f64 + 0.5, (i / r.w) as f64 + 0.5);
+            let inside = cx > x && cx < x + w && cy > y && cy < y + h;
+            assert_eq!(px[0] == 255, inside, "{turns}: {cx} {cy}");
+        }
+    }
+}
+
 #[test]
 fn photo_urls_cannot_leave_the_faces_folder() {
     use crate::stream::photo_target;
@@ -452,25 +544,29 @@ fn the_phone_sees_the_camera_only_while_photos_are_taken() {
     use std::net::{TcpListener, TcpStream};
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    let get = |path: &str| {
+    let get = |path: &str, header: &str| {
         let mut s = TcpStream::connect(addr).unwrap();
-        write!(s, "GET {path} HTTP/1.1\r\nHost: pi\r\n\r\n").unwrap();
+        write!(s, "GET {path} HTTP/1.1\r\nHost: pi\r\n{header}\r\n").unwrap();
         let mut reply = String::new();
         s.read_to_string(&mut reply).unwrap();
         reply
     };
-    let result = with_preview(
-        Ok(listener),
-        || Some(b"kare".to_vec()),
-        || {
-            for _ in 0..3 {
-                let reply = get("/frame.jpg");
-                assert!(reply.starts_with("HTTP/1.1 200 OK") && reply.ends_with("\r\n\r\nkare"), "{reply}");
-            }
-            assert!(get("/faces/Ali").starts_with("HTTP/1.1 503"), "only the picture is served");
-            7
-        },
-    );
+    let key = "x-key: gizli\r\n";
+    let frame = || Some(("X-Photos: 3/8\r\n".to_string(), b"kare".to_vec()));
+    let result = with_preview(Ok(listener), "gizli", frame, || {
+        for _ in 0..3 {
+            let reply = get("/frame.jpg", key);
+            assert!(reply.starts_with("HTTP/1.1 200 OK") && reply.ends_with("\r\n\r\nkare"), "{reply}");
+            assert!(reply.contains("\r\nX-Photos: 3/8\r\n"), "{reply}");
+        }
+        assert!(get("/faces/Ali", key).starts_with("HTTP/1.1 503"), "only the picture is served");
+        assert!(get("/frame.jpg?key=gizli", "").starts_with("HTTP/1.1 200"));
+        for (path, header) in [("/frame.jpg", ""), ("/frame.jpg", "X-Key: baska\r\n"), ("/frame.jpg?key=", "")] {
+            let reply = get(path, header);
+            assert!(reply.starts_with("HTTP/1.1 403") && !reply.contains("kare"), "{path} {header}");
+        }
+        7
+    });
     assert_eq!(result, 7);
     // The detector needs the port as soon as the photos are done.
     TcpListener::bind(addr).unwrap();
@@ -479,13 +575,13 @@ fn the_phone_sees_the_camera_only_while_photos_are_taken() {
 #[test]
 fn photos_are_taken_even_if_the_preview_cannot_start() {
     let busy = std::io::Error::from(std::io::ErrorKind::AddrInUse);
-    assert_eq!(crate::stream::with_preview(Err(busy), || None, || 7), 7);
+    assert_eq!(crate::stream::with_preview(Err(busy), "", || None, || 7), 7);
 }
 
 #[test]
 fn a_failed_capture_stops_the_preview() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let crash = || crate::stream::with_preview(Ok(listener), || None, || panic!("kamera"));
+    let crash = || crate::stream::with_preview(Ok(listener), "", || None, || panic!("kamera"));
     assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(crash)).is_err());
 }
 

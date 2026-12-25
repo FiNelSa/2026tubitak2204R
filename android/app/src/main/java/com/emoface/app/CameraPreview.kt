@@ -12,15 +12,15 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.Executors
 
 /** Asks the Pi for one camera picture after another and hands them to [onFrame]
  *  on the main thread until [stop]. A failed request is simply tried again. */
-class FramePoller(ip: String, private val onFrame: (Bitmap) -> Unit) {
+class FramePoller(private val pi: PiWeb, private val onFrame: (Frame) -> Unit) {
 
-    private val url = URL("http://$ip:8080/frame.jpg")
+    /** [photos] is like "3/8" while the Pi photographs a person, else null. */
+    class Frame(val image: Bitmap, val photos: String?, val noFace: Boolean)
+
     private val main = Handler(Looper.getMainLooper())
     private val thread = Executors.newSingleThreadExecutor()
     @Volatile private var stopped = false
@@ -36,17 +36,17 @@ class FramePoller(ip: String, private val onFrame: (Bitmap) -> Unit) {
         var logged = false
         while (!stopped) {
             try {
-                val conn = url.openConnection() as HttpURLConnection
-                conn.connectTimeout = 3000
+                val conn = pi.open("/frame.jpg")
                 conn.readTimeout = 3000
-                conn.useCaches = false
                 val bmp = conn.inputStream.use { BitmapFactory.decodeStream(it) }
+                val photos = conn.getHeaderField("X-Photos")
+                val noFace = conn.getHeaderField("X-No-Face") == "1"
                 conn.disconnect()
-                if (bmp != null) main.post { if (!stopped) onFrame(bmp) }
+                if (bmp != null) main.post { if (!stopped) onFrame(Frame(bmp, photos, noFace)) }
             } catch (e: Exception) {
                 if (!logged && !stopped) {
                     logged = true
-                    Log.e("SosyalGozlukCam", "frame alinamadi: $url", e)
+                    Log.e("SosyalGozlukCam", "frame alinamadi: ${pi.ip}", e)
                 }
             }
             try { Thread.sleep(200) } catch (e: InterruptedException) { break }
@@ -55,8 +55,8 @@ class FramePoller(ip: String, private val onFrame: (Bitmap) -> Unit) {
 }
 
 /** Shows what the Pi camera sees while it takes photos of [name]. Hiding it
- *  does not stop the photos. A blank [ip] means the Pi has no Wi-Fi. */
-class CapturePreview(context: Context, name: String, ip: String) {
+ *  does not stop the photos. Without [pi] (no Wi-Fi) there is only text. */
+class CapturePreview(context: Context, name: String, pi: PiWeb?) {
 
     private val dialog: AlertDialog
     private val poller: FramePoller?
@@ -71,7 +71,10 @@ class CapturePreview(context: Context, name: String, ip: String) {
             contentDescription = context.getString(R.string.camera)
         }
         val status = TextView(context).apply {
-            setText(if (ip.isBlank()) R.string.capture_no_wifi else R.string.cam_connecting)
+            textSize = 16f
+            setPadding(0, 0, 0, pad / 2)
+            minLines = 2  // the picture must not jump when the text changes
+            setText(if (pi == null) R.string.capture_no_wifi else R.string.cam_connecting)
         }
         val box = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -91,9 +94,13 @@ class CapturePreview(context: Context, name: String, ip: String) {
             .create()
         dialog.setCanceledOnTouchOutside(false)
         dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        poller = if (ip.isBlank()) null else FramePoller(ip) {
-            status.visibility = android.view.View.GONE
-            image.setImageBitmap(it)
+        poller = if (pi == null) null else FramePoller(pi) {
+            image.setImageBitmap(it.image)
+            status.text = when {
+                it.photos == null -> context.getString(R.string.capture_wait)
+                it.noFace -> context.getString(R.string.capture_no_face, it.photos)
+                else -> context.getString(R.string.capture_progress, it.photos)
+            }
         }
         dialog.setOnDismissListener { poller?.stop() }
         dialog.show()

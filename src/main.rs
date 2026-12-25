@@ -7,6 +7,7 @@ mod distance;
 mod img;
 mod mgmt;
 mod models;
+mod moodtest;
 mod onnx_patch;
 mod store;
 mod stream;
@@ -78,7 +79,7 @@ fn detect(base: &Path) -> Result<()> {
     let mut db = store::FaceDb::open(base)?;
     println!("Tanınan kişiler: {:?}", db.names());
 
-    let shared = stream::Shared::new(base);
+    let shared = stream::Shared::new(base)?;
     let stream_det = Detector::load(&env, base, 1)?;
     let (s, c, quit) = (shared.clone(), camera.clone(), stop.clone());
     let renderer = std::thread::spawn(move || stream::render_loop(&s, &c, stream_det, &quit));
@@ -104,8 +105,9 @@ fn detect(base: &Path) -> Result<()> {
         seq = n;
         let scan = scan(base, &jpeg, &mut finder, &mut recognizer, &mut emotion, &mut db, &mut tracker, clock);
         match scan {
-            Ok(scan) => {
+            Ok((scan, largest)) => {
                 shared.set_labels(scan.live, finder.angle);
+                shared.set_mood(largest);
                 announce(&mut speaker, &mut tracker, &scan.pending);
             }
             Err(e) => println!("analiz hatası: {e:#}"),
@@ -132,7 +134,7 @@ fn scan(
     db: &mut store::FaceDb,
     tracker: &mut Tracker,
     clock: Instant,
-) -> Result<tracker::Scan> {
+) -> Result<(tracker::Scan, Option<tracker::Probs>)> {
     let start = Instant::now();
     let frame = Img::decode(jpeg, None)?;
     let before = finder.angle;
@@ -145,23 +147,24 @@ fn scan(
     found.retain(|f| metres(f) <= max);
     found.sort_by(|a, b| a.bbox[0].total_cmp(&b.bbox[0]));
 
-    let mut seen = vec![];
-    for f in &found {
-        let name = db.identify(&recognizer.embed(&f.small, &f.face)?);
-        seen.push(Seen { name, bbox: f.bbox, area: f.area });
-    }
-    let scan = tracker.scan(clock.elapsed().as_secs_f64(), seen, |i| match emotion.probs(&found[i].crop) {
-        Ok(p) => Some(p),
-        Err(e) => {
-            println!("duygu hatası: {e:#}");
-            None
-        }
+    // Two models with two threads each: together they use the Pi's four cores.
+    let (moods, who) = std::thread::scope(|s| {
+        let moods = s.spawn(|| found.iter().map(|f| emotion.probs(&f.crop)).collect::<Vec<_>>());
+        let who: Result<Vec<_>> = found.iter().map(|f| recognizer.embed(&f.small, &f.face)).collect();
+        (moods.join().unwrap(), who)
     });
+    let moods: Vec<_> = moods.into_iter().map(|m| m.inspect_err(|e| println!("duygu hatası: {e:#}")).ok()).collect();
+    let mut seen = vec![];
+    for (f, v) in found.iter().zip(who?) {
+        seen.push(Seen { name: db.identify(&v), bbox: f.bbox, area: f.area });
+    }
+    let scan = tracker.scan(clock.elapsed().as_secs_f64(), seen, |i| moods[i]);
+    let largest = (0..found.len()).max_by(|a, b| found[*a].area.total_cmp(&found[*b].area));
     for l in &scan.live {
         let far = found.iter().find(|f| f.bbox == l.bbox).map_or(0.0, metres);
         println!("{} {far:.1}m {} %{:.0} ({} ms)", l.key, l.emotion, l.conf, start.elapsed().as_millis());
     }
-    Ok(scan)
+    Ok((scan, largest.and_then(|i| moods[i])))
 }
 
 fn announce(speaker: &mut audio::Speaker, tracker: &mut Tracker, pending: &[tracker::Announcement]) {

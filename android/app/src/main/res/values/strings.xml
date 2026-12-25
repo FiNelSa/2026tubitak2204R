@@ -34,13 +34,13 @@
     <string name="save">Kaydet</string>
     <string name="cancel">Vazgeç</string>
     <string name="confirm_delete">%1$s silinsin mi?</string>
-    <string name="confirm_delete_msg">Menüdeki “Son değişikliği geri al” ile geri getirebilirsiniz.</string>
+    <string name="confirm_delete_msg">“Sil” ile silineni menüdeki “Son Değişikliği Geri Al” geri getirir. “Kalıcı Sil” yedekleri de siler.</string>
     <string name="refresh">Listeyi Yenile</string>
     <string name="retrain">Yeniden Eğit</string>
     <string name="rollback">Son Değişikliği Geri Al</string>
     <string name="log">Günlük</string>
     <string name="close">Kapat</string>
-    <string name="busy_add">Kameraya bakın, başınızı hafifçe çevirin. En az 16 saniye sürer.</string>
+    <string name="busy_add">Kameraya bakın, başınızı hafifçe çevirin. Yaklaşık yarım dakika sürer.</string>
     <string name="busy">İşleniyor…</string>
     <string name="done">Tamamlandı</string>
     <string name="failed">İşlem başarısız: %1$s</string>
@@ -97,6 +97,42 @@
     <string name="update_pi_done">Gözlük güncellendi.</string>
     <string name="update_pi_reverted">Yeni sürüm çalışmadı. Pi önceki sürüme geri döndü.</string>
     <string name="update_pi_unknown">Gözlüğe yeniden bağlanılamadı. Bir dakika bekleyip Bağlan’a dokunun.</string>
+    <string name="forget">Kalıcı Sil</string>
+    <string name="confirm_forget">%1$s kalıcı olarak silinsin mi?</string>
+    <string name="confirm_forget_msg">Fotoğraflar, ses ve bütün yedekler silinir. Bu işlem geri alınamaz.</string>
+    <string name="deleted_people">Silinen Kişiler</string>
+    <string name="deleted_none">Yedeklerde silinmiş kişi yok</string>
+    <string name="deleted_msg">Bu kişiler silindi ama fotoğrafları hâlâ yedeklerde: %1$s\n\nKalıcı olarak silinsinler mi? Bu işlem geri alınamaz.</string>
+    <string name="capture_wait">Hazırlanıyor… Kameraya bakın.</string>
+    <string name="capture_progress">Fotoğraf %1$s\nBaşınızı hafifçe çevirin.</string>
+    <string name="capture_no_face">Fotoğraf %1$s\nYüz görünmüyor ya da birden fazla kişi var.</string>
+    <string name="mood_test">Duygu Testi</string>
+    <string name="mood_start">Yeni Test</string>
+    <string name="mood_results">Sonuçlar</string>
+    <string name="mood_begin">Başla</string>
+    <string name="mood_help">Kişi 7 yüz ifadesi yapar, gözlük her birini ölçer. Yalnızca sonuçlar saklanır, fotoğraf saklanmaz. Gerçek ad yerine K1 gibi bir kod kullanabilirsiniz.</string>
+    <string name="mood_step">%1$s: %2$d/%3$d</string>
+    <string name="mood_make">Bu ifadeyi yapıp kameraya bakın:\n\n%1$s</string>
+    <string name="mood_measure">Ölç</string>
+    <string name="mood_hold">Ölçülüyor… İfadeyi koruyun:\n\n%1$s</string>
+    <string name="mood_retry">%1$s\n\n%2$s</string>
+    <string name="mood_right">Doğru ✓\n\nÖlçülen: %1$s (%%%2$d)</string>
+    <string name="mood_wrong">Yanlış ✗\n\nÖlçülen: %1$s (%%%2$d)</string>
+    <string name="mood_next">Sonraki</string>
+    <string name="mood_none">Henüz test yapılmadı.</string>
+    <string name="mood_summary">%1$d ölçüm, %2$d kişi\nDoğru: %3$d/%1$d (%%%4$d)\nEmin olunca (en az %%%5$d): %6$d/%7$d (%%%8$d)</string>
+    <string name="mood_clear">Sonuçları Sil</string>
+    <string name="mood_clear_msg">Bütün duygu testi sonuçları silinir. Bu işlem geri alınamaz.</string>
+    <string name="share">Paylaş</string>
+    <string-array name="mood_names">
+        <item>Mutlu</item>
+        <item>Üzgün</item>
+        <item>Kızgın</item>
+        <item>Şaşkın</item>
+        <item>Korkmuş</item>
+        <item>Tiksinmiş</item>
+        <item>Normal</item>
+    </string-array>
     <string name="lang_en">English</string>
     <string name="lang_tr">Türkçe</string>
 </resources>

@@ -68,21 +68,37 @@ too.
 | `vision.rs` | find faces at any rotation and turn them upright |
 | `tracker.rs` | smoothing and deciding what to say |
 | `audio.rs`, `tts.rs` | playing and creating voice files |
+| `moodtest.rs` | measuring how often the mood is right |
 | `store.rs`, `mgmt.rs` | known faces; add, rename, delete, backup; shutdown, update |
 | `bt.rs`, `stream.rs`, `wifi.rs` | phone commands, camera stream and photos, Wi-Fi |
 
 ## Good to know
 
-- The camera stream and photos on port 8080 have **no password**: anyone on the same Wi-Fi can see
-  them and delete photos.
+- The camera and photos on port 8080 need the key in `~/app/stream.key`. The app gets it over
+  Bluetooth, so only paired phones can look. In a browser: `http://<pi-ip>:8080/?key=<key>`. The
+  connection is not encrypted, so still use a Wi-Fi network you trust. App 1.5 and older do not know
+  the key and show no camera.
+- Every change to the known faces makes a backup; the newest 10 are kept. "Delete" keeps a person in
+  those backups (so it can be undone), "Delete Forever" removes them there too.
 - Works at any camera rotation. YuNet reports an upright-looking face even on an upside-down head, so
   the program compares its scores at 8 angles instead of trusting its landmarks. It remembers the
   camera's angle and, when nobody is found, tries one other angle per scan.
 - A face crop is shrunk to 320 px before its second detection. At full size YuNet missed 14 of 30
   close-up test faces; at 320 px it missed none.
 - The stream is drawn only while someone watches.
-- Enrolling fails when no face was visible.
+- Enrolling keeps only photos with exactly one face and tries again for the others.
+- A scan with one face takes about 0.5 s, and a mood needs two scans before it is spoken. Below 50%
+  confidence the glasses stay silent (`MIN_CONF`).
 - Unknown people are announced as "Bilinmiyor" once `sounds/bilinmiyor.wav` exists (`emo gen-voices`).
+
+## How accurate are the moods?
+
+**••• → Duygu Testi** in the app asks a person for 7 expressions and lets the glasses measure each one
+(the average of 4 scans, before smoothing). Every reading is a line in `~/app/mood-tests.csv`: time,
+person, expected, measured, confidence. No pictures are stored. The app shows the share of right
+answers, also for only those above the confidence limit, and what each mood was confused with.
+
+Posed expressions are easier than real ones, so say in a report that they were posed.
 
 ## Voices
 

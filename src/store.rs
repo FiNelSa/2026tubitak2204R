@@ -4,7 +4,8 @@ use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -16,6 +17,31 @@ pub fn valid_name(s: &str) -> bool {
 /// True when `s` names something directly inside a folder (no way to climb out).
 pub fn safe_component(s: &str) -> bool {
     !s.is_empty() && s != "." && s != ".." && !s.contains(['/', '\\', '\0'])
+}
+
+/// The code the phone must send to see the camera and photos. It gets it over Bluetooth, so only a
+/// paired phone knows it. Created once; both services may ask first at the same time.
+pub fn stream_key(base: &Path) -> Result<String> {
+    let path = base.join("stream.key");
+    if !path.exists() {
+        let mut random = [0u8; 16];
+        fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
+        let key: String = random.iter().map(|b| format!("{b:02x}")).collect();
+        let tmp = base.join(format!("stream.key.{}", std::process::id()));
+        let mut f = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+        f.write_all(key.as_bytes())?;
+        f.sync_all()?;
+        let linked = fs::hard_link(&tmp, &path); // fails if the other service was faster
+        fs::remove_file(tmp)?;
+        if let Err(e) = linked
+            && e.kind() != ErrorKind::AlreadyExists
+        {
+            return Err(e.into());
+        }
+    }
+    let key = fs::read_to_string(path)?;
+    ensure!(key.len() == 32, "stream.key bozuk; silip yeniden başlatın");
+    Ok(key)
 }
 
 type Stamp = Option<(SystemTime, u64)>;
@@ -102,6 +128,14 @@ impl FaceDb {
             self.faces.insert(name.into(), vectors);
         }
         self.save()
+    }
+
+    pub fn add(&mut self, name: &str, vectors: Vec<Vec<f32>>) -> Result<usize> {
+        let known = self.faces.entry(name.into()).or_default();
+        known.extend(vectors);
+        let n = known.len();
+        self.save()?;
+        Ok(n)
     }
 
     pub fn clear(&mut self) {

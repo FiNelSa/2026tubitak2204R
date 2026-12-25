@@ -1,14 +1,14 @@
 //! Tunable settings.
 pub const CAMERA: &str = "/dev/video0";
 pub const CAM_SIZE: (u32, u32) = (1920, 1080);
-/// Seconds between scans.
+/// Seconds between scans. With one face a scan takes about 0.5 s on a Pi 4.
 pub const PERIOD: f64 = 0.6;
 pub const DETECT_W: usize = 960;
 pub const SCORE_THR: f32 = 0.7;
 pub const ENROLL_SCORE_THR: f32 = 0.8;
 pub const EMA_ALPHA: f64 = 0.5;
-/// Smoothed emotions below this percentage are not announced.
-pub const MIN_CONF: f64 = 35.0;
+/// Smoothed emotions below this percentage are not announced: silence is better than a guess.
+pub const MIN_CONF: f64 = 50.0;
 /// Consecutive scans needed to confirm an emotion or a name.
 pub const CONFIRM_N: u32 = 2;
 pub const CLEAR_AFTER: f64 = 8.0;
@@ -22,6 +22,8 @@ pub const FOCAL_PX: f64 = 800.0;
 pub const FACE_PAD: f64 = 0.12;
 /// Cosine similarity, OpenCV's reference value for SFace.
 pub const MATCH_THR: f32 = 0.363;
+/// Backups kept; every change to the known faces makes one.
+pub const BACKUPS: usize = 10;
 pub const STREAM_PORT: u16 = 8080;
 pub const STREAM_DETECT_W: usize = 640;
 pub const TTS_VOICE: &str = "EmelNeural";

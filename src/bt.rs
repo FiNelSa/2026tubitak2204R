@@ -1,7 +1,7 @@
 //! Bluetooth (RFCOMM) server for the phone app: one text command per line, one `OK`/`ERR` line back.
 use crate::distance::{read_max_distance, write_max_distance};
 use crate::store::valid_name;
-use crate::{mgmt, tts, wifi};
+use crate::{mgmt, moodtest, tts, wifi};
 use anyhow::{Context, Result, bail, ensure};
 use bluer::rfcomm::{Profile, Role, Stream};
 use futures::StreamExt;
@@ -43,6 +43,15 @@ fn run(base: &Path, line: &str) -> Result<String> {
             _ => bail!("kullanim: RENAME <eski> <yeni>"),
         },
         "DELETE" => mgmt::delete(base, name()?),
+        "FORGET" => mgmt::forget(base, name()?),
+        "DELETED" => Ok(mgmt::deleted_people(base)?.to_string()),
+        "FORGET_DELETED" => mgmt::forget_deleted(base),
+        "MOOD_TEST" => match args[..] {
+            [mood, person] => Ok(moodtest::measure(base, mood, person)?.to_string()),
+            _ => bail!("kullanim: MOOD_TEST <duygu> <isim>"),
+        },
+        "MOOD_RESULTS" => Ok(moodtest::results(base)?.to_string()),
+        "MOOD_CLEAR" => moodtest::clear(base),
         "ADD_PHOTO" => mgmt::add_photo(base, name()?),
         "VOICE" => tts::synth_name(base, name()?).context("ses olusturulamadi"),
         "RETRAIN" => mgmt::retrain(base),
@@ -87,7 +96,8 @@ async fn session(base: &Path, stream: &mut Stream) -> Result<()> {
             let cmd = cmd.to_string();
             let base = base.to_path_buf();
             let reply = tokio::task::spawn_blocking(move || handle(&base, &line)).await?;
-            println!("-> {reply}");
+            // STATUS contains the camera key, which does not belong in the log.
+            println!("-> {}", if cmd.eq_ignore_ascii_case("STATUS") { "(STATUS)" } else { &reply });
             stream.write_all(format!("{reply}\n").as_bytes()).await?;
             if let Some(work) = mgmt::Afterwards::for_reply(&cmd, &reply) {
                 stream.flush().await?;
