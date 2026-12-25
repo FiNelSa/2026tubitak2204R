@@ -47,7 +47,9 @@ fn run(base: &Path, line: &str) -> Result<String> {
         "VOICE" => tts::synth_name(base, name()?).context("ses olusturulamadi"),
         "RETRAIN" => mgmt::retrain(base),
         "RESTART" => mgmt::restart(),
-        "SHUTDOWN" => mgmt::check_power_off(), // session() turns it off after answering
+        // session() does the actual work after answering.
+        "SHUTDOWN" => mgmt::shutdown(),
+        "UPDATE" => mgmt::update(),
         "DISTANCE" => Ok(format!("{:?}", read_max_distance(base))),
         "SETDISTANCE" => {
             let value = args.first().context("kullanim: SETDISTANCE <metre>")?;
@@ -82,15 +84,15 @@ async fn session(base: &Path, stream: &mut Stream) -> Result<()> {
                 stream.write_all(b"BYE\n").await?;
                 return Ok(());
             }
-            let shutdown = cmd.eq_ignore_ascii_case("SHUTDOWN");
+            let cmd = cmd.to_string();
             let base = base.to_path_buf();
             let reply = tokio::task::spawn_blocking(move || handle(&base, &line)).await?;
             println!("-> {reply}");
             stream.write_all(format!("{reply}\n").as_bytes()).await?;
-            if shutdown && reply.starts_with("OK") {
+            if let Some(work) = mgmt::Afterwards::for_reply(&cmd, &reply) {
                 stream.flush().await?;
                 tokio::time::sleep(Duration::from_secs(1)).await; // let the answer reach the phone
-                if let Err(e) = tokio::task::spawn_blocking(mgmt::power_off).await? {
+                if let Err(e) = tokio::task::spawn_blocking(move || work.start()).await? {
                     println!("{e:#}");
                 }
             }

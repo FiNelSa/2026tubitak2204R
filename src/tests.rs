@@ -42,7 +42,7 @@ fn db_with(d: &std::path::Path, json: &str) -> FaceDb {
 }
 
 #[test]
-fn identify_uses_the_python_file_format_and_threshold() {
+fn identify_finds_the_closest_person_above_the_threshold() {
     let d = tempfile::tempdir().unwrap();
     let mut db = db_with(d.path(), r#"{"Gülşen": [[1.0, 0.0], [0.6, 0.8]], "Can": [[0.0, 1.0]]}"#);
     assert_eq!(db.identify(&[1.0, 0.0]).as_deref(), Some("Gülşen"));
@@ -177,7 +177,7 @@ fn join_trims_silence_and_adds_lead_gap_and_tail() {
         v
     };
     let out = join(&[(1000, clip(500)), (1000, clip(300))], 0.8);
-    // lead 800, clip 500+2*40 pad (minus python's one-sample end quirk), gap 150, tail 200
+    // lead 800, clip 500+2*40 pad (minus one sample at the end), gap 150, tail 200
     assert!((out.len() as i64 - (800 + 580 + 150 + 380 + 200)).abs() <= 2, "{}", out.len());
     assert!(out[..800].iter().all(|s| s.abs() <= 20) && out[..800].iter().any(|s| *s != 0));
 }
@@ -368,6 +368,21 @@ fn protocol_replies_match_the_phone_app() {
     assert_eq!(ask("ENROLL"), "ERR kullanim: ENROLL <isim>");
     assert_eq!(ask("RENAME Ali"), "ERR kullanim: RENAME <eski> <yeni>");
     assert_eq!(ask("NOPE"), "ERR bilinmeyen komut: NOPE");
+}
+
+#[test]
+fn only_a_successful_answer_turns_the_pi_off_or_updates_it() {
+    use crate::mgmt::Afterwards::{self, *};
+    assert_eq!(Afterwards::for_reply("SHUTDOWN", "OK kapatiliyor"), Some(PowerOff));
+    assert_eq!(Afterwards::for_reply("update", "OK 62fc8ef"), Some(InstallUpdate));
+    for (cmd, reply) in [
+        ("SHUTDOWN", "ERR izin yok"),
+        ("UPDATE", "ERR Pi Wi-Fi'ye bağlı değil"),
+        ("UPDATE", "OK current"),
+        ("LIST", "OK SHUTDOWN"),
+    ] {
+        assert_eq!(Afterwards::for_reply(cmd, reply), None, "{cmd} {reply}");
+    }
 }
 
 #[test]

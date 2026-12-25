@@ -1,6 +1,6 @@
 #!/bin/bash
 # Run on the Pi (or by GitHub Actions): builds the program and puts it in ~/app-rust/bin. Everything stays inside ~/app-rust.
-# It does not change the running services.
+# On the Pi it also sets up and restarts the services. To install a finished build, use update.sh.
 set -euo pipefail
 cd "$(dirname "$0")"
 ROOT="$HOME/app-rust"
@@ -36,11 +36,11 @@ cp target/release/emo "$ROOT/bin/emo.new"
 mv "$ROOT/bin/emo.new" "$ROOT/bin/emo"
 rm -rf "$ROOT/bin/systemd"
 cp -r systemd "$ROOT/bin/"
+cp update.sh "$ROOT/bin/update.sh.new"
+mv "$ROOT/bin/update.sh.new" "$ROOT/bin/update.sh"
 echo "${EMO_VERSION:-local}" > "$ROOT/bin/VERSION"
+rm -f "$ROOT/bin/PACKAGE" # this is no longer the downloaded build
 echo "Installed $ROOT/bin/emo"
-if systemctl cat emo 2>/dev/null | grep -q app-rust; then
-  sudo systemctl restart emo bt_server
-  echo "Services restarted."
-else
-  echo "Python is still active. Switch with: bash ~/app/update.sh rust"
+if [ -d /run/systemd/system ]; then # not while GitHub builds the package
+  bash "$ROOT/bin/update.sh" activate
 fi

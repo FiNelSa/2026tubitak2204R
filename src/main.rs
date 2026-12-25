@@ -35,7 +35,7 @@ const HELP: &str = "kullanım: emo <komut>
   cmd <satır>         tek bir telefon komutunu Bluetooth olmadan dener, ör. cmd LIST
   gen-voices          sounds/ klasörünü üretir (Wi-Fi gerekir)
   enroll [isim]       kişiyi fotoğraflar, sonra faces/ klasöründen herkesi yeniden öğrenir
-  analyze [--enroll] <jpg>...    fotoğrafları inceler, JSON yazar
+  analyze <jpg>...    fotoğrafları inceler, JSON yazar
 Veri klasörü: EMO_HOME, yoksa çalışma klasörü.";
 
 /// ONNX Runtime allows one environment per process, so it is created once and shared.
@@ -176,7 +176,7 @@ fn announce(speaker: &mut audio::Speaker, tracker: &mut Tracker, pending: &[trac
     }
 }
 
-/// One JSON line per photo; tests/parity.py compares it with the Python version.
+/// One JSON line per photo; tests/rotation.py scores it.
 fn analyze(base: &Path, paths: &[String]) -> Result<()> {
     let env = environment()?;
     let mut models = Enroller::load(&env, base)?;
@@ -184,8 +184,7 @@ fn analyze(base: &Path, paths: &[String]) -> Result<()> {
     let mut finder = vision::Finder::new(detector);
     let mut emotion = EmotionModel::load(&env, THREADS)?;
     let mut db = store::FaceDb::open(base)?;
-    let enroll = paths.first().is_some_and(|p| p == "--enroll");
-    for path in &paths[enroll as usize..] {
+    for path in paths {
         let frame = Img::decode(&std::fs::read(path)?, None)?;
         let start = Instant::now();
         let mut faces = vec![];
@@ -204,10 +203,7 @@ fn analyze(base: &Path, paths: &[String]) -> Result<()> {
             faces.push(json!({"bbox": f.bbox, "name": db.identify(&v), "probs": probs, "embedding": v}));
         }
         let ms = start.elapsed().as_millis();
-        println!(
-            "{}",
-            json!({"path": path, "ms": ms as u64, "scans": scans, "angle": finder.angle, "faces": faces, "enroll": if enroll { models.embed_photo(&frame)? } else { None }})
-        );
+        println!("{}", json!({"path": path, "ms": ms as u64, "scans": scans, "angle": finder.angle, "faces": faces}));
     }
     Ok(())
 }
@@ -222,7 +218,7 @@ fn main() -> Result<()> {
         Some("run") => detect(&base),
         Some("bt") => bt::serve(&base),
         Some("cmd") => {
-            // SHUTDOWN only answers here: the server turns the Pi off after replying.
+            // SHUTDOWN and UPDATE only answer here: the server does the rest after replying.
             println!("{}", bt::handle(&base, &args[1..].join(" ")));
             Ok(())
         }

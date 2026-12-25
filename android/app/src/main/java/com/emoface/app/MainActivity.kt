@@ -100,7 +100,8 @@ class MainActivity : AppCompatActivity() {
 
     // Pi Wi-Fi address (learned from STATUS) + photo gallery dialog state.
     private var piIp: String = ""
-    private var onPiIp: ((String) -> Unit)? = null
+    private var onStatus: ((JSONObject) -> Unit)? = null
+    private var reconnect: Runnable? = null  // set while the Pi installs an update
     private var preview: CapturePreview? = null
     private var photosDialog: androidx.appcompat.app.AlertDialog? = null
     private var photosGrid: GridLayout? = null
@@ -138,6 +139,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         closePreview()
+        stopReconnecting()
         super.onDestroy()
     }
 
@@ -157,6 +159,7 @@ class MainActivity : AppCompatActivity() {
         }
         ui.dot.background.mutate().setTint(
             ContextCompat.getColor(this, if (connected) R.color.ok else R.color.secondary))
+        ui.btnConnect.isEnabled = reconnect == null
         ui.btnConnect.setText(if (socket != null) R.string.disconnect else R.string.connect)
         ui.btnAdd.isEnabled = idle
         ui.listFaces.isEnabled = idle
@@ -279,6 +282,7 @@ class MainActivity : AppCompatActivity() {
             actions += R.string.refresh to { send("LIST") }
             actions += R.string.retrain to { send("RETRAIN") }
             actions += R.string.rollback to { send("ROLLBACK") }
+            actions += R.string.update_pi to { askPiUpdate() }
             actions += R.string.shutdown to { confirmShutdown() }
         }
         actions += (if (isEnglish()) R.string.lang_tr else R.string.lang_en) to {
@@ -319,6 +323,70 @@ class MainActivity : AppCompatActivity() {
                 .setTextColor(ContextCompat.getColor(this, R.color.danger))
         }
     ))
+
+    // ---------------------------------------------------------------- Pi update
+
+    private fun askPiUpdate() = withPiIp { ip ->
+        if (ip.isBlank()) notify(getString(R.string.update_pi_no_wifi))
+        else MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.confirm_update_pi)
+            .setMessage(R.string.confirm_update_pi_msg)
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.update_now) { _, _ ->
+                send("UPDATE", getString(R.string.busy_update_pi))
+            }
+            .show()
+    }
+
+    /** The Pi has downloaded [version] and now restarts its Bluetooth service.
+     *  Connects again and checks that this version is really the one running. */
+    private fun waitForUpdate(version: String) {
+        val device = vm.bt.device ?: return disconnect()
+        disconnect()
+        var tries = 6
+        val attempt = object : Runnable {
+            override fun run() {
+                connect(device, onFail = {
+                    if (--tries > 0) {
+                        busyText = getString(R.string.busy_restart_pi)
+                        mainHandler.postDelayed(this, 8_000)
+                    } else {
+                        stopReconnecting()
+                        showUpdateResult(R.string.update_pi_unknown)
+                    }
+                    render()
+                }) {
+                    stopReconnecting()
+                    withStatus { status ->
+                        showUpdateResult(
+                            if (status.optString("version") == version) R.string.update_pi_done
+                            else R.string.update_pi_reverted)
+                        send("LIST")
+                    }
+                }
+            }
+        }
+        reconnect = attempt
+        busyText = getString(R.string.busy_restart_pi)
+        // Long enough for the Pi to install, check itself and, if needed, go back.
+        mainHandler.postDelayed(attempt, 35_000)
+        render()
+    }
+
+    private fun stopReconnecting() {
+        val waiting = reconnect ?: return
+        mainHandler.removeCallbacks(waiting)
+        reconnect = null
+        busyText = null
+    }
+
+    private fun showUpdateResult(message: Int) {
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.update_pi)
+            .setMessage(message)
+            .setPositiveButton(R.string.close, null)
+            .show()
+    }
 
     private fun confirmShutdown() {
         val d = MaterialAlertDialogBuilder(this)
@@ -381,9 +449,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Asks the Pi for its Wi-Fi address (blank = no Wi-Fi), then runs [next]. */
-    private fun withPiIp(next: (String) -> Unit) {
-        onPiIp = next
-        send("STATUS", getString(R.string.camera))
+    private fun withPiIp(next: (String) -> Unit) = withStatus { next(it.optString("ip")) }
+
+    private fun withStatus(next: (JSONObject) -> Unit) {
+        onStatus = next
+        send("STATUS")
     }
 
     /** ENROLL or ADD_PHOTO, showing what the camera sees until the Pi answers. */
@@ -600,6 +670,7 @@ class MainActivity : AppCompatActivity() {
     private fun scheduleWatchdog(cmd: String) {
         cancelWatchdog()
         val timeoutMs = when {
+            cmd == "UPDATE" -> 330_000L
             cmd.startsWith("ENROLL") -> 150_000L
             cmd.startsWith("ADD_PHOTO") -> 120_000L
             cmd.startsWith("VOICE") -> 90_000L
@@ -865,7 +936,12 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun connect(device: BluetoothDevice) {
+    /** [onFail] replaces the usual message and forgetting the device. */
+    private fun connect(
+        device: BluetoothDevice,
+        onFail: (() -> Unit)? = null,
+        onReady: () -> Unit = { send("LIST") },
+    ) {
         if (Build.VERSION.SDK_INT >= 31 &&
             checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -885,10 +961,14 @@ class MainActivity : AppCompatActivity() {
                 s.connect()
                 val input = s.inputStream.bufferedReader()
                 runOnUiThread {
-                    if (socket === s) { reader = input; send("LIST") }
+                    if (socket === s) { reader = input; onReady() }
                 }
             } catch (e: IOException) {
                 runOnUiThread {
+                    if (onFail != null) {
+                        if (socket === s && !isDestroyed) { disconnect(); onFail() }
+                        return@runOnUiThread
+                    }
                     // Forget a device that no longer answers, so the next
                     // Connect tap falls back to the picker.
                     if (prefs().getString("last_bt_address", null) == device.address) {
@@ -921,7 +1001,7 @@ class MainActivity : AppCompatActivity() {
     private fun handle(s: BluetoothSocket, cmd: String, reply: String?) {
         if (socket !== s || isDestroyed) return
         cancelWatchdog()
-        val next = onPiIp.also { onPiIp = null }
+        val next = onStatus.also { onStatus = null }
         if (cmd != "STATUS") closePreview()
         if (reply == null) return drop(s, getString(R.string.lost))
         history.appendLine(reply)
@@ -936,17 +1016,22 @@ class MainActivity : AppCompatActivity() {
             catch (e: org.json.JSONException) { notify(getString(R.string.failed, reply)) }
         } else if (cmd == "STATUS") {
             try {
-                val ip = JSONObject(reply.removePrefix("OK ")).optString("ip")
+                val status = JSONObject(reply.removePrefix("OK "))
+                val ip = status.optString("ip")
                 if (ip.isNotBlank()) {
                     piIp = ip
                     prefs().edit().putString("pi_ip", ip).apply()
                 }
-                next?.invoke(ip)
+                next?.invoke(status)
             } catch (e: org.json.JSONException) { notify(getString(R.string.failed, reply)) }
         } else if (cmd == "DISTANCE") {
             val v = reply.removePrefix("OK ").trim().toDoubleOrNull()
             if (v != null) askDistance(v)
             else notify(getString(R.string.failed, reply))
+        } else if (cmd == "UPDATE") {
+            val version = reply.removePrefix("OK ")
+            if (version != "current") return waitForUpdate(version)
+            notify(getString(R.string.update_pi_current))
         } else if (cmd == "SHUTDOWN") {
             disconnect()
             MaterialAlertDialogBuilder(this)
@@ -972,7 +1057,7 @@ class MainActivity : AppCompatActivity() {
         vm.bt.close()
         busyText = null
         faces = emptyList()
-        onPiIp = null
+        onStatus = null
         closePreview()
         cancelWatchdog()
     }

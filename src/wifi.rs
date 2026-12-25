@@ -36,7 +36,7 @@ pub fn local_ip() -> String {
 }
 
 pub fn scan() -> Result<Value> {
-    // These arguments must match the sudoers rule written by install.sh.
+    // These arguments must match the rule in systemd/sudoers.
     let list = ["sudo", "-n", NMCLI, "-t", "-e", "no", "-f", "SSID", "device", "wifi", "list", "--rescan", "yes"];
     let out = run(&list, None)?;
     let active = run(&[NMCLI, "-t", "-e", "no", "-f", "ACTIVE,SSID", "device", "wifi"], None)?;

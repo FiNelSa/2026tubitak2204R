@@ -1,7 +1,7 @@
-//! Tunable settings. Values match the Python version unless noted.
+//! Tunable settings.
 pub const CAMERA: &str = "/dev/video0";
 pub const CAM_SIZE: (u32, u32) = (1920, 1080);
-/// Seconds between scans (Python: 1.0).
+/// Seconds between scans.
 pub const PERIOD: f64 = 0.6;
 pub const DETECT_W: usize = 960;
 pub const SCORE_THR: f32 = 0.7;

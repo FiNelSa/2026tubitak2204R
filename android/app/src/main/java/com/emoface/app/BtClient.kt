@@ -26,6 +26,7 @@ class BtClient {
     var socket: BluetoothSocket? = null
     var reader: BufferedReader? = null
     var deviceName = ""
+    var device: BluetoothDevice? = null
 
     val io: ExecutorService = Executors.newSingleThreadExecutor()
 
@@ -34,6 +35,7 @@ class BtClient {
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
     fun newSocket(device: BluetoothDevice): BluetoothSocket {
         close()
+        this.device = device
         val s = device.createRfcommSocketToServiceRecord(SERVICE_UUID)
         socket = s
         return s

@@ -1,0 +1,8 @@
+# Started by the phone app's update button. It is separate because it restarts bt_server.
+[Unit]
+Description=Install a downloaded Sosyal Gözlük update
+
+[Service]
+Type=oneshot
+User=pi
+ExecStart=/bin/bash /home/pi/app-rust/bin/update.sh install

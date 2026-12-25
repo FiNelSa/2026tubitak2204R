@@ -1,6 +1,6 @@
 //! Live camera and photo gallery over Wi-Fi (HTTP, port 8080).
 //!
-//! There is no password: anyone on the same network can use it, exactly like the Python version.
+//! There is no password: anyone on the same network can use it.
 use crate::camera::Camera;
 use crate::config::{STREAM_DETECT_W, STREAM_PORT};
 use crate::img::Img;

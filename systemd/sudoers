@@ -1,0 +1,5 @@
+# Lets the phone app control the detector, Wi-Fi, updates and power. Installed as /etc/sudoers.d/emo.
+pi ALL=(root) NOPASSWD: /usr/bin/systemctl start emo, /usr/bin/systemctl stop emo, /usr/bin/systemctl restart emo
+pi ALL=(root) NOPASSWD: /usr/bin/systemctl poweroff, /usr/bin/systemctl start --no-block emo-update
+pi ALL=(root) NOPASSWD: /usr/bin/nmcli -t -e no -f SSID device wifi list --rescan yes
+pi ALL=(root) NOPASSWD: /usr/bin/nmcli --wait 30 --ask device wifi connect *

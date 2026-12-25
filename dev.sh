@@ -1,7 +1,7 @@
 #!/bin/bash
 # Run from the PC: copies this folder to the Pi and works there.
 #   ./dev.sh test --release   run the tests
-#   ./dev.sh install          build and install (does not switch versions)
+#   ./dev.sh install          build, install and restart the services
 set -euo pipefail
 cd "$(dirname "$0")"
 PI="${PI:-pi@emo.local}"

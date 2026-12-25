@@ -87,6 +87,16 @@
     <string name="shutting_down_msg">Fişi çekmeden önce Pi’nin yeşil ışığı sönene kadar bekleyin (yaklaşık 15 saniye).</string>
     <string name="hide">Gizle</string>
     <string name="capture_no_wifi">Pi Wi-Fi’ye bağlı değil, bu yüzden kamera gösterilemiyor. Fotoğraflar yine de çekiliyor.</string>
+    <string name="update_pi">Gözlüğü Güncelle</string>
+    <string name="update_pi_no_wifi">Pi Wi-Fi’ye bağlı değil. Güncellemek için önce Pi’yi Wi-Fi’ye bağlayın.</string>
+    <string name="confirm_update_pi">Gözlük güncellensin mi?</string>
+    <string name="confirm_update_pi_msg">Pi en yeni sürümü indirip yeniden başlar. Yaklaşık 1–2 dakika sürer; bu sırada Pi’nin fişini çekmeyin.</string>
+    <string name="busy_update_pi">Güncelleme indiriliyor… Pi’nin fişini çekmeyin.</string>
+    <string name="busy_restart_pi">Güncelleme kuruluyor… Uygulama kendiliğinden yeniden bağlanacak.</string>
+    <string name="update_pi_current">Gözlük zaten güncel</string>
+    <string name="update_pi_done">Gözlük güncellendi.</string>
+    <string name="update_pi_reverted">Yeni sürüm çalışmadı. Pi önceki sürüme geri döndü.</string>
+    <string name="update_pi_unknown">Gözlüğe yeniden bağlanılamadı. Bir dakika bekleyip Bağlan’a dokunun.</string>
     <string name="lang_en">English</string>
     <string name="lang_tr">Türkçe</string>
 </resources>

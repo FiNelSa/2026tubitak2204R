@@ -20,7 +20,7 @@ fn service_active() -> bool {
     Command::new("systemctl").args(["is-active", "--quiet", "emo"]).status().is_ok_and(|s| s.success())
 }
 
-/// Allowed without a password by the sudoers rule from install.sh.
+/// Allowed without a password by the sudoers rule in systemd/sudoers.
 fn systemctl(action: &str) -> Result<()> {
     let out = Command::new("sudo").args(["-n", "/usr/bin/systemctl", action, "emo"]).output()?;
     ensure!(out.status.success(), "emo {action} basarisiz: {}", String::from_utf8_lossy(&out.stderr).trim());
@@ -45,21 +45,70 @@ fn while_stopped<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
     result
 }
 
-// ---------- power ----------
+// ---------- power and updates ----------
 
-const POWER_OFF: [&str; 3] = ["-n", "/usr/bin/systemctl", "poweroff"];
+/// Work that ends the connection to the phone, so it starts after the phone got its answer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Afterwards {
+    PowerOff,
+    InstallUpdate,
+}
 
-/// Only checks that the Pi may be turned off, so that the phone gets its answer first.
-pub fn check_power_off() -> Result<String> {
-    let ok = Command::new("sudo").args(["-n", "-l"]).args(&POWER_OFF[1..]).output()?.status.success();
-    ensure!(ok, "kapatma izni yok; Pi'de bir kez çalıştırın: bash ~/app/update.sh rust");
+impl Afterwards {
+    /// These must match the rules in systemd/sudoers.
+    fn args(self) -> &'static [&'static str] {
+        match self {
+            Afterwards::PowerOff => &["/usr/bin/systemctl", "poweroff"],
+            Afterwards::InstallUpdate => &["/usr/bin/systemctl", "start", "--no-block", "emo-update"],
+        }
+    }
+
+    fn check_allowed(self) -> Result<()> {
+        let ok = Command::new("sudo").args(["-n", "-l"]).args(self.args()).output()?.status.success();
+        ensure!(ok, "izin yok; Pi'de bir kez çalıştırın: bash ~/app-rust/bin/update.sh");
+        Ok(())
+    }
+
+    pub fn start(self) -> Result<()> {
+        let out = Command::new("sudo").arg("-n").args(self.args()).output()?;
+        ensure!(out.status.success(), "{self:?}: {}", String::from_utf8_lossy(&out.stderr).trim());
+        Ok(())
+    }
+
+    /// What to do once `reply` to the command `cmd` has been sent.
+    pub fn for_reply(cmd: &str, reply: &str) -> Option<Self> {
+        match cmd.to_uppercase().as_str() {
+            "SHUTDOWN" if reply.starts_with("OK") => Some(Afterwards::PowerOff),
+            "UPDATE" if reply.starts_with("OK") && reply != "OK current" => Some(Afterwards::InstallUpdate),
+            _ => None,
+        }
+    }
+}
+
+pub fn shutdown() -> Result<String> {
+    Afterwards::PowerOff.check_allowed()?;
     Ok("kapatiliyor".into())
 }
 
-pub fn power_off() -> Result<()> {
-    let out = Command::new("sudo").args(POWER_OFF).output()?;
-    ensure!(out.status.success(), "kapatilamadi: {}", String::from_utf8_lossy(&out.stderr).trim());
-    Ok(())
+/// The commit this program was built from, shortened; "local" for a build made on the Pi.
+fn version() -> String {
+    let read = || std::fs::read_to_string(std::env::current_exe().ok()?.with_file_name("VERSION")).ok();
+    short(&read().unwrap_or_default())
+}
+
+fn short(version: &str) -> String {
+    version.trim().chars().take(7).collect()
+}
+
+/// Downloads and checks the newest build. Answers "current" or the version that will be installed.
+pub fn update() -> Result<String> {
+    ensure!(!wifi::local_ip().is_empty(), "Pi Wi-Fi'ye bağlı değil");
+    Afterwards::InstallUpdate.check_allowed()?;
+    let script = std::env::current_exe()?.with_file_name("update.sh");
+    let out = Command::new("bash").arg(script).arg("fetch").output()?;
+    let last = |b: &[u8]| String::from_utf8_lossy(b).lines().last().unwrap_or("").to_string();
+    ensure!(out.status.success(), "güncelleme indirilemedi: {}", last(&out.stderr));
+    Ok(short(&last(&out.stdout)))
 }
 
 // ---------- backups ----------
@@ -210,6 +259,7 @@ pub fn status(base: &Path) -> Result<Value> {
         "service_active": service_active(),
         "faces": FaceDb::open(base)?.names(),
         "ip": wifi::local_ip(),
+        "version": version(),
     }))
 }
 

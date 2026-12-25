@@ -1,5 +1,5 @@
 # Every push to main is tested, built and published as the "latest-build" release,
-# which is what `bash ~/app/update.sh rust` installs on the Pi.
+# which is what `bash ~/app-rust/bin/update.sh` installs on the Pi.
 name: build
 
 on:
@@ -51,6 +51,6 @@ jobs:
             gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/latest-build" -f sha="$GITHUB_SHA" -F force=true
           else
             gh release create latest-build --prerelease --target "$GITHUB_SHA" --title "Latest build from main" \
-              --notes "Replaced automatically on every push to main. Install on the Pi with: bash ~/app/update.sh rust"
+              --notes "Replaced automatically on every push to main. Install on the Pi with: bash ~/app-rust/bin/update.sh"
           fi
           gh release upload latest-build "$NAME" "$NAME.sha256" --clobber

@@ -88,6 +88,16 @@
     <string name="shutting_down_msg">Before unplugging, wait until the Pi’s green light stays off (about 15 seconds).</string>
     <string name="hide">Hide</string>
     <string name="capture_no_wifi">The Pi is not on Wi-Fi, so the camera cannot be shown. Photos are still being taken.</string>
+    <string name="update_pi">Update Glasses</string>
+    <string name="update_pi_no_wifi">The Pi is not on Wi-Fi. Connect the Pi to Wi-Fi first to update it.</string>
+    <string name="confirm_update_pi">Update the glasses?</string>
+    <string name="confirm_update_pi_msg">The Pi downloads the newest version and restarts. This takes about 1–2 minutes; do not unplug the Pi meanwhile.</string>
+    <string name="busy_update_pi">Downloading the update… Do not unplug the Pi.</string>
+    <string name="busy_restart_pi">Installing the update… The app will reconnect by itself.</string>
+    <string name="update_pi_current">The glasses are up to date</string>
+    <string name="update_pi_done">The glasses have been updated.</string>
+    <string name="update_pi_reverted">The new version did not work. The Pi went back to the earlier one.</string>
+    <string name="update_pi_unknown">Could not reconnect to the glasses. Wait a minute, then tap Connect.</string>
     <string name="lang_en">English</string>
     <string name="lang_tr">Türkçe</string>
 </resources>

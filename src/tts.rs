@@ -1,6 +1,6 @@
 //! Turkish voice files from Microsoft's online Edge voices.
 //!
-//! The service is unofficial. If the built-in client stops working, the Python `edge-tts` tool is
+//! The service is unofficial. If the built-in client stops working, the `edge-tts` tool is
 //! tried next (when installed); `EMO_TTS=edge-tts` makes it the first choice.
 use crate::audio::write_wav;
 use crate::config::{TTS_RATE, TTS_VOICE, VOICE_LEAD_SILENCE, VOICE_VOLUME};
