@@ -281,6 +281,62 @@ fn client(shared: &Shared, mut s: TcpStream) -> Result<()> {
     }
 }
 
+/// Runs `work` while `/frame.jpg` answers with pictures from `frame`. Taking photos stops the
+/// detector and its server, so this is how the phone still sees the camera meanwhile.
+pub fn with_preview<T>(
+    listener: std::io::Result<TcpListener>,
+    frame: impl Fn() -> Option<Vec<u8>> + Sync,
+    work: impl FnOnce() -> T,
+) -> T {
+    /// Also stops the server if `work` panics; otherwise the scope would wait forever.
+    struct Stop<'a>(&'a AtomicBool);
+    impl Drop for Stop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Relaxed);
+        }
+    }
+    let listener = match listener.and_then(|l| l.set_nonblocking(true).map(|()| l)) {
+        Ok(l) => l,
+        Err(e) => {
+            println!("Önizleme başlatılamadı: {e}"); // the photos matter more
+            return work();
+        }
+    };
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let _stop = Stop(&done);
+        // The port is free again once the scope ends, before the detector restarts and needs it.
+        scope.spawn(|| {
+            let listener = listener;
+            while !done.load(Relaxed) {
+                match listener.accept() {
+                    Ok((s, _)) => drop(preview_client(s, &frame)), // the phone simply asks again
+                    Err(_) => std::thread::sleep(Duration::from_millis(20)),
+                }
+            }
+        });
+        work()
+    })
+}
+
+fn preview_client(mut s: TcpStream, frame: impl Fn() -> Option<Vec<u8>>) -> Result<()> {
+    s.set_nonblocking(false)?;
+    s.set_read_timeout(Some(Duration::from_secs(1)))?;
+    s.set_write_timeout(Some(Duration::from_secs(1)))?;
+    let mut lines = BufReader::new(s.try_clone()?.take(16 * 1024)).lines();
+    let request = lines.next().context("boş istek")??;
+    for line in lines {
+        if line?.is_empty() {
+            break;
+        }
+    }
+    let wanted = request.starts_with("GET /frame.jpg ");
+    match wanted.then(frame).flatten() {
+        Some(jpeg) => respond(&mut s, "200 OK", "image/jpeg", &jpeg),
+        None => respond(&mut s, "503 Service Unavailable", "text/plain", b""),
+    }
+}
+
 pub fn serve(shared: Arc<Shared>) -> Result<()> {
     let listener = TcpListener::bind(("0.0.0.0", STREAM_PORT))?;
     for s in listener.incoming().flatten() {

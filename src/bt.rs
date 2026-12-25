@@ -6,6 +6,7 @@ use anyhow::{Context, Result, bail, ensure};
 use bluer::rfcomm::{Profile, Role, Stream};
 use futures::StreamExt;
 use std::path::Path;
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// The phone app looks the service up by this id.
@@ -46,6 +47,7 @@ fn run(base: &Path, line: &str) -> Result<String> {
         "VOICE" => tts::synth_name(base, name()?).context("ses olusturulamadi"),
         "RETRAIN" => mgmt::retrain(base),
         "RESTART" => mgmt::restart(),
+        "SHUTDOWN" => mgmt::check_power_off(), // session() turns it off after answering
         "DISTANCE" => Ok(format!("{:?}", read_max_distance(base))),
         "SETDISTANCE" => {
             let value = args.first().context("kullanim: SETDISTANCE <metre>")?;
@@ -80,10 +82,18 @@ async fn session(base: &Path, stream: &mut Stream) -> Result<()> {
                 stream.write_all(b"BYE\n").await?;
                 return Ok(());
             }
+            let shutdown = cmd.eq_ignore_ascii_case("SHUTDOWN");
             let base = base.to_path_buf();
             let reply = tokio::task::spawn_blocking(move || handle(&base, &line)).await?;
             println!("-> {reply}");
             stream.write_all(format!("{reply}\n").as_bytes()).await?;
+            if shutdown && reply.starts_with("OK") {
+                stream.flush().await?;
+                tokio::time::sleep(Duration::from_secs(1)).await; // let the answer reach the phone
+                if let Err(e) = tokio::task::spawn_blocking(mgmt::power_off).await? {
+                    println!("{e:#}");
+                }
+            }
         }
     }
 }

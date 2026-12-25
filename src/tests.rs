@@ -429,6 +429,51 @@ fn stream_boxes_get_the_label_of_the_best_matching_scan() {
     assert_eq!(match_labels(&[[0.12, 0.1, 0.2, 0.2], a], &[a]), [None, Some(0)]);
 }
 
+// ---------- camera preview while photos are taken ----------
+#[test]
+fn the_phone_sees_the_camera_only_while_photos_are_taken() {
+    use crate::stream::with_preview;
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let get = |path: &str| {
+        let mut s = TcpStream::connect(addr).unwrap();
+        write!(s, "GET {path} HTTP/1.1\r\nHost: pi\r\n\r\n").unwrap();
+        let mut reply = String::new();
+        s.read_to_string(&mut reply).unwrap();
+        reply
+    };
+    let result = with_preview(
+        Ok(listener),
+        || Some(b"kare".to_vec()),
+        || {
+            for _ in 0..3 {
+                let reply = get("/frame.jpg");
+                assert!(reply.starts_with("HTTP/1.1 200 OK") && reply.ends_with("\r\n\r\nkare"), "{reply}");
+            }
+            assert!(get("/faces/Ali").starts_with("HTTP/1.1 503"), "only the picture is served");
+            7
+        },
+    );
+    assert_eq!(result, 7);
+    // The detector needs the port as soon as the photos are done.
+    TcpListener::bind(addr).unwrap();
+}
+
+#[test]
+fn photos_are_taken_even_if_the_preview_cannot_start() {
+    let busy = std::io::Error::from(std::io::ErrorKind::AddrInUse);
+    assert_eq!(crate::stream::with_preview(Err(busy), || None, || 7), 7);
+}
+
+#[test]
+fn a_failed_capture_stops_the_preview() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let crash = || crate::stream::with_preview(Ok(listener), || None, || panic!("kamera"));
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(crash)).is_err());
+}
+
 // ---------- voice ----------
 #[test]
 fn new_voices_are_quieter_and_start_with_silence() {

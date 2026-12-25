@@ -222,6 +222,7 @@ fn main() -> Result<()> {
         Some("run") => detect(&base),
         Some("bt") => bt::serve(&base),
         Some("cmd") => {
+            // SHUTDOWN only answers here: the server turns the Pi off after replying.
             println!("{}", bt::handle(&base, &args[1..].join(" ")));
             Ok(())
         }

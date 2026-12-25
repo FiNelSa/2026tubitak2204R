@@ -9,5 +9,5 @@ case "${1:-}" in
   install) run="bash install.sh" ;;
   *) run=". ~/app-rust/env && cargo $*" ;;
 esac
-tar cf - --exclude=target --exclude=.git . |
+tar cf - --exclude=target --exclude=.git --exclude=android --exclude=graphify-out . |
   ssh "$PI" "mkdir -p ~/app-rust/src-tree && cd ~/app-rust/src-tree && rm -rf src && tar xmf - && $run 2>&1"

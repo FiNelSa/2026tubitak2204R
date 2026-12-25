@@ -1,17 +1,20 @@
 //! Face management used by the phone app. Everything that changes data makes a backup first.
 use crate::camera::Camera;
-use crate::config::SCORE_THR;
+use crate::config::{SCORE_THR, STREAM_PORT};
 use crate::img::Img;
 use crate::models::{Detector, Enroller};
 use crate::store::{FaceDb, safe_component, valid_name};
 use crate::vision::{best_angle, photos, shrink};
-use crate::{tts, wifi};
+use crate::{stream, tts, wifi};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::fs;
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use zune_jpeg::zune_core::options::JpegScale;
 
 fn service_active() -> bool {
     Command::new("systemctl").args(["is-active", "--quiet", "emo"]).status().is_ok_and(|s| s.success())
@@ -40,6 +43,23 @@ fn while_stopped<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
         systemctl("start")?;
     }
     result
+}
+
+// ---------- power ----------
+
+const POWER_OFF: [&str; 3] = ["-n", "/usr/bin/systemctl", "poweroff"];
+
+/// Only checks that the Pi may be turned off, so that the phone gets its answer first.
+pub fn check_power_off() -> Result<String> {
+    let ok = Command::new("sudo").args(["-n", "-l"]).args(&POWER_OFF[1..]).output()?.status.success();
+    ensure!(ok, "kapatma izni yok; Pi'de bir kez çalıştırın: bash ~/app/update.sh rust");
+    Ok("kapatiliyor".into())
+}
+
+pub fn power_off() -> Result<()> {
+    let out = Command::new("sudo").args(POWER_OFF).output()?;
+    ensure!(out.status.success(), "kapatilamadi: {}", String::from_utf8_lossy(&out.stderr).trim());
+    Ok(())
 }
 
 // ---------- backups ----------
@@ -121,12 +141,39 @@ pub fn rollback(base: &Path, name: Option<&str>) -> Result<String> {
 
 // ---------- camera ----------
 
-/// Takes `count` photos two seconds apart, turned upright, into faces/<name>/.
+/// Takes `count` photos two seconds apart, turned upright, into faces/<name>/. The phone can watch.
 pub fn capture(base: &Path, det: &mut Detector, name: &str, count: usize) -> Result<Vec<PathBuf>> {
     let dir = base.join("faces").join(name);
     fs::create_dir_all(&dir)?;
     let camera = Camera::open()?;
+    let listener = TcpListener::bind(("0.0.0.0", STREAM_PORT));
+    let turns = AtomicU8::new(0); // the camera may be mounted upside down
+    let frame = || {
+        let img = Img::decode(&camera.next(0)?.1, Some(JpegScale::Half)).ok()?;
+        img.rotate90(turns.load(Relaxed)).encode(65).ok()
+    };
+    stream::with_preview(listener, frame, || take_photos(&camera, &dir, det, count, &turns))
+}
+
+/// Clockwise quarter turns that make the face in `img` upright; None without a face.
+fn upright(det: &mut Detector, img: &Img) -> Result<Option<u8>> {
+    let angle = best_angle(det, &shrink(img, 640), SCORE_THR, 90)?;
+    Ok(angle.map(|a| ((4 - a / 90) % 4) as u8)) // angles go the other way
+}
+
+/// Keeps `turns` up to date for the preview.
+fn take_photos(
+    camera: &Camera,
+    dir: &Path,
+    det: &mut Detector,
+    count: usize,
+    turns: &AtomicU8,
+) -> Result<Vec<PathBuf>> {
     let (mut saved, mut seq) = (vec![], 0);
+    let (_, jpeg) = camera.next(0).context("kameradan görüntü alınamadı")?;
+    if let Some(t) = Img::decode(&jpeg, None).ok().and_then(|img| upright(det, &img).transpose()).transpose()? {
+        turns.store(t, Relaxed);
+    }
     for i in 1..=count {
         println!("{i}/{count}: kameraya bak, başını hafif çevir");
         let start = Instant::now();
@@ -136,8 +183,9 @@ pub fn capture(base: &Path, det: &mut Detector, name: &str, count: usize) -> Res
         let (n, jpeg) = camera.next(seq).context("kameradan görüntü alınamadı")?;
         seq = n;
         let Ok(mut img) = Img::decode(&jpeg, None) else { continue };
-        if let Some(angle @ 90..) = best_angle(det, &shrink(&img, 640), SCORE_THR, 90)? {
-            img = img.rotate90((4 - angle / 90) as u8); // rotate90 goes the other way
+        if let Some(t) = upright(det, &img)? {
+            turns.store(t, Relaxed);
+            img = img.rotate90(t);
         }
         let path = dir.join(format!("{}.jpg", SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs()));
         fs::write(&path, img.encode(95)?)?;

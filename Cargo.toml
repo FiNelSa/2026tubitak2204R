@@ -18,7 +18,7 @@ ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "
 rscam = { version = "0.5", features = ["no_wrapper"] }
 serde_json = "1"
 signal-hook = "0.3"
-tokio = { version = "1", features = ["rt", "io-util", "macros"] }
+tokio = { version = "1", features = ["rt", "io-util", "macros", "time"] }
 futures = "0.3"
 zune-jpeg = "0.5"
 
