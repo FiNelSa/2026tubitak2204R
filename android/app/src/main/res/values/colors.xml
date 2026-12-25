@@ -4,6 +4,12 @@
     <color name="bg_bottom">#E8ECF7</color>
     <color name="glass">#DFFFFFFF</color>
     <color name="glass_stroke">#BFFFFFFF</color>
+    <color name="sheet_tint">#CCF6F7FB</color>
+    <color name="sheet_fill">#99FFFFFF</color>
+    <color name="sheet_pressed">#1F000000</color>
+    <color name="sheet_line">#26000000</color>
+    <color name="rim_top">#FFFFFFFF</color>
+    <color name="rim_bottom">#40FFFFFF</color>
     <color name="surface">#FFFFFF</color>
     <color name="label">#000000</color>
     <color name="secondary">#636366</color>

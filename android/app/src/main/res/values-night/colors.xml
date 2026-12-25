@@ -4,12 +4,18 @@
     <color name="bg_bottom">#0C0E14</color>
     <color name="glass">#D9262B3A</color>
     <color name="glass_stroke">#384F607F</color>
+    <color name="sheet_tint">#D1191D29</color>
+    <color name="sheet_fill">#17FFFFFF</color>
+    <color name="sheet_pressed">#26FFFFFF</color>
+    <color name="sheet_line">#24FFFFFF</color>
+    <color name="rim_top">#59FFFFFF</color>
+    <color name="rim_bottom">#14FFFFFF</color>
     <color name="surface">#1C1C1E</color>
     <color name="label">#FFFFFF</color>
     <color name="secondary">#AEAEB2</color>
     <color name="separator">#38383A</color>
     <color name="accent">#409CFF</color>
-    <color name="danger">#FF6961</color>
+    <color name="danger">#FF7A73</color>
     <color name="ok">#30D158</color>
     <bool name="light_bars">false</bool>
 </resources>

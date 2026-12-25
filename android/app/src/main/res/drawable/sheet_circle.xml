@@ -1,0 +1,5 @@
+<ripple xmlns:android="http://schemas.android.com/apk/res/android" android:color="@color/sheet_pressed">
+    <item>
+        <shape android:shape="oval"><solid android:color="@color/sheet_fill" /></shape>
+    </item>
+</ripple>

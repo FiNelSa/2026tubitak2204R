@@ -26,4 +26,17 @@
         <item name="android:minHeight">48dp</item>
         <item name="android:textColor">@color/plain_text</item>
     </style>
+    <!-- The sheet draws its own background; less dimming, so there is something to see through it. -->
+    <style name="GlassSheet" parent="Theme.MaterialComponents.DayNight.BottomSheetDialog">
+        <item name="colorPrimary">@color/accent</item>
+        <item name="android:backgroundDimAmount">0.32</item>
+        <item name="bottomSheetStyle">@style/GlassSheet.Container</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+    <style name="GlassSheet.Container" parent="Widget.MaterialComponents.BottomSheet.Modal">
+        <item name="backgroundTint">@android:color/transparent</item>
+        <item name="android:background">@android:color/transparent</item>
+        <item name="android:elevation" tools:targetApi="21">0dp</item>
+        <item name="android:maxWidth">560dp</item>
+    </style>
 </resources>

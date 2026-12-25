@@ -21,7 +21,7 @@
     <string name="bad_name">Yalnızca harf, rakam, - ve _ kullanın (boşluk yok).</string>
     <string name="start">Çekimi Başlat</string>
     <string name="rename_face">Yeniden Adlandır</string>
-    <string name="voice">Sesi Yeniden Oluştur (Wi-Fi gerekir)</string>
+    <string name="voice">Sesi Yeniden Oluştur</string>
     <string name="camera">Kamera (canlı)</string>
     <string name="photos">Fotoğraflar</string>
     <string name="add_photo">Fotoğraf Ekle</string>
@@ -34,9 +34,7 @@
     <string name="save">Kaydet</string>
     <string name="cancel">Vazgeç</string>
     <string name="confirm_delete">%1$s silinsin mi?</string>
-    <string name="confirm_delete_msg">“Sil” ile silineni menüdeki “Son Değişikliği Geri Al” geri getirir. “Kalıcı Sil” yedekleri de siler.</string>
-    <string name="refresh">Listeyi Yenile</string>
-    <string name="retrain">Yeniden Eğit</string>
+    <string name="confirm_delete_msg">“Sil” ile silineni Ayarlar’daki “Son Değişikliği Geri Al” geri getirir. “Kalıcı Sil” yedekleri de siler.</string>
     <string name="rollback">Son Değişikliği Geri Al</string>
     <string name="log">Günlük</string>
     <string name="close">Kapat</string>
@@ -53,7 +51,6 @@
     <string name="no_bt">Bu cihazda Bluetooth yok.</string>
     <string name="restart">Emo’yu Yeniden Başlat</string>
     <string name="later">Sonra</string>
-    <string name="wifi">Wi-Fi Ağına Bağla</string>
     <string name="wifi_current">Şu anki ağ: %1$s</string>
     <string name="wifi_none">Wi-Fi bağlı değil</string>
     <string name="wifi_other">Diğer ağ…</string>
@@ -133,6 +130,16 @@
         <item>Tiksinmiş</item>
         <item>Normal</item>
     </string-array>
+    <string name="menu">Gözlük</string>
+    <string name="camera_short">Kamera</string>
+    <string name="wifi_short">Wi-Fi</string>
+    <string name="settings">Ayarlar</string>
+    <string name="back">Geri</string>
+    <string name="updates">Güncellemeler</string>
+    <string name="known_people">Kişiler</string>
+    <string name="general">Genel</string>
+    <string name="language">Dil</string>
+    <string name="undo">Geri Al</string>
     <string name="lang_en">English</string>
     <string name="lang_tr">Türkçe</string>
 </resources>

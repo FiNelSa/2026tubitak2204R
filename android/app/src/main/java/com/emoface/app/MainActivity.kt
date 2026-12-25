@@ -33,9 +33,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.os.LocaleListCompat
+import com.emoface.app.GlassSheet.Item
 import com.emoface.app.databinding.ActivityMainBinding
-import com.google.android.material.bottomsheet.BottomSheetDialog
-import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
 import org.json.JSONArray
@@ -178,9 +177,7 @@ class MainActivity : AppCompatActivity() {
                 val face = faces[position]
                 row.findViewById<TextView>(R.id.avatar).text = face.name.take(1).uppercase(currentLocale())
                 row.findViewById<TextView>(R.id.name).text = face.name
-                row.findViewById<TextView>(R.id.detail).text = resources.getQuantityString(
-                    R.plurals.detail, face.photos, face.photos,
-                    getString(if (face.hasVoice) R.string.voice_yes else R.string.voice_no))
+                row.findViewById<TextView>(R.id.detail).text = details(face)
                 return row
             }
         }
@@ -231,96 +228,110 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun sheet(title: String, actions: List<Pair<Int, () -> Unit>>) {
-        val dialog = BottomSheetDialog(this)
-        val pad = (16 * resources.displayMetrics.density).toInt()
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad, pad, pad)
-        }
-        box.addView(TextView(this).apply {
-            text = title
-            textSize = 20f
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            setPadding(pad, 0, pad, pad / 2)
-        })
-        for ((label, action) in actions) {
-            box.addView(MaterialButton(this, null, com.google.android.material.R.attr.borderlessButtonStyle).apply {
-                setText(label)
-                textSize = 17f
-                isAllCaps = false
-                letterSpacing = 0f
-                minHeight = pad * 3
-                if (label == R.string.delete_face || label == R.string.shutdown) setTextColor(ContextCompat.getColor(context, R.color.danger))
-                setOnClickListener { dialog.dismiss(); action() }
-            })
-        }
-        dialog.setContentView(androidx.core.widget.NestedScrollView(this).apply { addView(box) })
-        dialog.show()
-    }
-
     private fun showMenu() {
-        val actions = mutableListOf<Pair<Int, () -> Unit>>()
-        if (reader != null && busyText == null) {
-            actions += R.string.camera to {
-                withPi { pi ->
-                    if (pi == null) notify(getString(R.string.camera_no_wifi))
-                    else startActivity(Intent(this, CamActivity::class.java)
-                        .putExtra("ip", pi.ip).putExtra("key", pi.key))
-                }
-            }
-            actions += R.string.scan_distance to { send("DISTANCE") }
-            actions += R.string.wifi to { send("WIFI_LIST", getString(R.string.busy_scan)) }
-            actions += R.string.refresh to { send("LIST") }
-            actions += R.string.retrain to { send("RETRAIN") }
-            actions += R.string.rollback to { send("ROLLBACK") }
-            actions += R.string.deleted_people to { showDeletedPeople() }
-            actions += R.string.mood_test to { showMoodTestMenu() }
-            actions += R.string.update_pi to { askPiUpdate() }
-            actions += R.string.shutdown to { confirmShutdown() }
-        }
-        actions += (if (isEnglish()) R.string.lang_tr else R.string.lang_en) to {
-            setLanguage(if (isEnglish()) "tr" else "en")
-        }
-        if (reader == null) {
-            actions += R.string.choose_device to { pickDeviceOrAsk() }
-        }
-        actions += R.string.update_app to { updater.check() }
-        actions += R.string.log to {
-            val logView = TextView(this).apply {
-                text = history.toString()
-                setTextIsSelectable(true)
-                val pad = (20 * resources.displayMetrics.density).toInt()
-                setPadding(pad, 0, pad, 0)
-            }
-            MaterialAlertDialogBuilder(this).setTitle(R.string.log).setView(logView)
-                .setPositiveButton(R.string.close, null).show()
-            Unit
-        }
-        sheet(getString(R.string.more), actions)
+        val sheet = GlassSheet(this, ui.root)
+        menuPage(sheet)
     }
 
-    private fun showPerson(face: Face) = sheet(face.name, listOf(
-        R.string.rename_face to {
-            askName(R.string.rename_face, R.string.save, null, face.name) { send("RENAME ${face.name} $it") }
-        },
-        R.string.photos to { openPhotos(face.name) },
-        R.string.voice to { send("VOICE ${face.name}") },
-        R.string.delete_face to {
-            val d = MaterialAlertDialogBuilder(this)
-                .setTitle(getString(R.string.confirm_delete, face.name))
-                .setMessage(R.string.confirm_delete_msg)
-                .setNegativeButton(R.string.cancel, null)
-                .setNeutralButton(R.string.forget) { _, _ ->
-                    confirmDanger(getString(R.string.confirm_forget, face.name),
-                        getString(R.string.confirm_forget_msg), R.string.forget) { send("FORGET ${face.name}") }
-                }
-                .setPositiveButton(R.string.delete_face) { _, _ -> send("DELETE ${face.name}") }
-                .show()
-            d.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
-                .setTextColor(ContextCompat.getColor(this, R.color.danger))
+    /** What people need often. Everything else is one step further, in the settings. */
+    private fun menuPage(sheet: GlassSheet): Unit = sheet.page(getString(R.string.menu)) {
+        val ready = reader != null && busyText == null
+        if (ready) tiles(
+            Item(R.drawable.ic_camera, R.string.camera_short) { openCamera() },
+            Item(R.drawable.ic_mood, R.string.mood_test, next = true) { moodPage(sheet) },
+            Item(R.drawable.ic_wifi, R.string.wifi_short) { send("WIFI_LIST", getString(R.string.busy_scan)) },
+            Item(R.drawable.ic_distance, R.string.scan_distance) { send("DISTANCE") },
+        )
+        val settings = Item(R.drawable.ic_settings, R.string.settings, next = true) { settingsPage(sheet) }
+        if (reader == null) group(
+            Item(R.drawable.ic_bluetooth, R.string.choose_device) { pickDeviceOrAsk() }, settings)
+        else group(settings)
+        if (ready) group(Item(R.drawable.ic_power, R.string.shutdown, danger = true) { confirmShutdown() })
+    }
+
+    private fun settingsPage(sheet: GlassSheet) =
+        sheet.page(getString(R.string.settings), back = { menuPage(sheet) }) {
+            val ready = reader != null && busyText == null
+            val version = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
+            val app = Item(R.drawable.ic_phone, R.string.update_app, detail = version) { updater.check() }
+            if (ready) {
+                group(R.string.updates, Item(R.drawable.ic_update, R.string.update_pi) { askPiUpdate() }, app)
+                group(R.string.known_people,
+                    Item(R.drawable.ic_undo, R.string.rollback) { send("ROLLBACK") },
+                    Item(R.drawable.ic_delete, R.string.deleted_people) { showDeletedPeople() })
+            } else group(R.string.updates, app)
+            group(R.string.general,
+                Item(R.drawable.ic_language, R.string.language,
+                    detail = getString(if (isEnglish()) R.string.lang_en else R.string.lang_tr)) { chooseLanguage() },
+                Item(R.drawable.ic_log, R.string.log) { showLog() })
         }
-    ))
+
+    private fun moodPage(sheet: GlassSheet) =
+        sheet.page(getString(R.string.mood_test), back = { menuPage(sheet) }) {
+            group(
+                Item(R.drawable.ic_mood, R.string.mood_start) {
+                    askName(R.string.mood_test, R.string.mood_begin, getString(R.string.mood_help), "") {
+                        moodTest = MoodTest(this@MainActivity, it)
+                    }
+                },
+                Item(R.drawable.ic_results, R.string.mood_results) { MoodTest.showResults(this@MainActivity) })
+        }
+
+    private fun openCamera() = withPi { pi ->
+        if (pi == null) notify(getString(R.string.camera_no_wifi))
+        else startActivity(Intent(this, CamActivity::class.java).putExtra("ip", pi.ip).putExtra("key", pi.key))
+    }
+
+    private fun chooseLanguage() {
+        val names = arrayOf(getString(R.string.lang_tr), getString(R.string.lang_en))
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.language)
+            .setSingleChoiceItems(names, if (isEnglish()) 1 else 0) { dialog, i ->
+                dialog.dismiss()
+                setLanguage(if (i == 1) "en" else "tr")
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun showLog() {
+        val logView = TextView(this).apply {
+            text = history.toString()
+            setTextIsSelectable(true)
+            val pad = (20 * resources.displayMetrics.density).toInt()
+            setPadding(pad, 0, pad, 0)
+        }
+        MaterialAlertDialogBuilder(this).setTitle(R.string.log).setView(logView)
+            .setPositiveButton(R.string.close, null).show()
+    }
+
+    private fun showPerson(face: Face) = GlassSheet(this, ui.root).page(face.name, details(face)) {
+        group(
+            Item(R.drawable.ic_photo, R.string.photos) { openPhotos(face.name) },
+            Item(R.drawable.ic_edit, R.string.rename_face) {
+                askName(R.string.rename_face, R.string.save, null, face.name) { send("RENAME ${face.name} $it") }
+            },
+            Item(R.drawable.ic_voice, R.string.voice) { send("VOICE ${face.name}") })
+        group(Item(R.drawable.ic_delete, R.string.delete_face, danger = true) { confirmDelete(face) })
+    }
+
+    private fun details(face: Face) = resources.getQuantityString(R.plurals.detail, face.photos, face.photos,
+        getString(if (face.hasVoice) R.string.voice_yes else R.string.voice_no))
+
+    private fun confirmDelete(face: Face) {
+        val d = MaterialAlertDialogBuilder(this)
+            .setTitle(getString(R.string.confirm_delete, face.name))
+            .setMessage(R.string.confirm_delete_msg)
+            .setNegativeButton(R.string.cancel, null)
+            .setNeutralButton(R.string.forget) { _, _ ->
+                confirmDanger(getString(R.string.confirm_forget, face.name),
+                    getString(R.string.confirm_forget_msg), R.string.forget) { send("FORGET ${face.name}") }
+            }
+            .setPositiveButton(R.string.delete_face) { _, _ -> send("DELETE ${face.name}") }
+            .show()
+        d.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
+            .setTextColor(ContextCompat.getColor(this, R.color.danger))
+    }
 
     // ---------------------------------------------------------------- Pi update
 
@@ -407,15 +418,6 @@ class MainActivity : AppCompatActivity() {
         else confirmDanger(getString(R.string.deleted_people),
             getString(R.string.deleted_msg, names.joinToString(", ")), R.string.forget) { send("FORGET_DELETED") }
     }
-
-    private fun showMoodTestMenu() = sheet(getString(R.string.mood_test), listOf(
-        R.string.mood_start to {
-            askName(R.string.mood_test, R.string.mood_begin, getString(R.string.mood_help), "") {
-                moodTest = MoodTest(this, it)
-            }
-        },
-        R.string.mood_results to { MoodTest.showResults(this) },
-    ))
 
     private fun askName(title: Int, ok: Int, help: String?, initial: String, done: (String) -> Unit) {
         val input = EditText(this).apply {
@@ -707,6 +709,10 @@ class MainActivity : AppCompatActivity() {
         } else if (cmd.startsWith("ADD_PHOTO ")) {
             notify(reply.removePrefix("OK "))
             gallery?.takeIf { it.isShowing }?.load(retries = 15)
+            return send("LIST")
+        } else if (cmd.startsWith("DELETE ") || cmd.startsWith("RENAME ")) {
+            Snackbar.make(ui.root, R.string.done, 8_000).setAnchorView(ui.btnAdd)
+                .setAction(R.string.undo) { if (reader != null && busyText == null) send("ROLLBACK") }.show()
             return send("LIST")
         } else {
             notify(getString(R.string.done))
