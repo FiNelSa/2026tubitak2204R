@@ -74,7 +74,7 @@ fn detect(base: &Path) -> Result<()> {
     }
     let camera = Arc::new(camera::Camera::open()?);
     let env = environment()?;
-    let mut finder = vision::Finder::new(Detector::load(&env, base, THREADS)?);
+    let mut finder = vision::Finder::load(&env, base)?;
     let mut recognizer = Recognizer::load(&env, base, THREADS)?;
     let mut emotion = EmotionModel::load(&env, THREADS)?;
     let mut db = store::FaceDb::open(base)?;
@@ -189,7 +189,7 @@ fn sentence(pending: &[tracker::Announcement], has: impl Fn(&str) -> bool) -> Ve
 /// Treats the photos as one scan after another and prints what would be said, without sound.
 fn replay(base: &Path, paths: &[String]) -> Result<()> {
     let env = environment()?;
-    let mut finder = vision::Finder::new(Detector::load(&env, base, THREADS)?);
+    let mut finder = vision::Finder::load(&env, base)?;
     let mut recognizer = Recognizer::load(&env, base, THREADS)?;
     let mut emotion = EmotionModel::load(&env, THREADS)?;
     let mut db = store::FaceDb::open(base)?;
@@ -212,8 +212,7 @@ fn replay(base: &Path, paths: &[String]) -> Result<()> {
 fn analyze(base: &Path, paths: &[String]) -> Result<()> {
     let env = environment()?;
     let mut models = Enroller::load(&env, base)?;
-    let detector = Detector::load(&env, base, THREADS)?;
-    let mut finder = vision::Finder::new(detector);
+    let mut finder = vision::Finder::load(&env, base)?;
     let mut emotion = EmotionModel::load(&env, THREADS)?;
     let mut db = store::FaceDb::open(base)?;
     for path in paths {
@@ -221,7 +220,7 @@ fn analyze(base: &Path, paths: &[String]) -> Result<()> {
         let start = Instant::now();
         let mut faces = vec![];
         // Like a camera that was just turned: scan until the angle is found.
-        finder = vision::Finder::new(finder.det);
+        finder.reset();
         let (mut found, mut scans) = (vec![], 0);
         while found.is_empty() && scans < vision::SEARCH.len() {
             found = finder.find(&frame)?;

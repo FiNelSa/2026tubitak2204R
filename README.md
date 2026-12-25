@@ -83,6 +83,9 @@ too.
 - Works at any camera rotation. YuNet reports an upright-looking face even on an upside-down head, so
   the program compares its scores at 8 angles instead of trusting its landmarks. It remembers the
   camera's angle and, when nobody is found, tries one other angle per scan.
+- Nearly all processor time goes to the neural networks, mostly to looking for faces while nobody is
+  in view. That search runs on one thread, which costs a quarter less than two; as soon as somebody is
+  there, two threads are used for speed.
 - A face crop is shrunk to 320 px before its second detection. At full size YuNet missed 14 of 30
   close-up test faces; at 320 px it missed none.
 - The stream is drawn only while someone watches.

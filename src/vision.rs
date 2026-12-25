@@ -4,10 +4,11 @@
 //! upright-looking face on an upside-down head, so its landmarks cannot reveal the rotation. Its
 //! score can: it is highest when the face really is upright. Angles are degrees counter-clockwise
 //! that a picture must be turned to make a face upright, usually in steps of 45.
-use crate::config::{DETECT_W, FACE_PAD, SCORE_THR};
+use crate::config::{DETECT_W, FACE_PAD, SCORE_THR, THREADS};
 use crate::img::{Border, Img, apply, invert, rotation_matrix, warp, warp_within};
 use crate::models::{Detector, Face, iou};
 use anyhow::Result;
+use ort::environment::Environment;
 use std::path::{Path, PathBuf};
 
 const STEP: i32 = 45;
@@ -176,7 +177,11 @@ pub struct Found {
 
 /// Finds faces and remembers how the camera is turned between scans.
 pub struct Finder {
-    pub det: Detector,
+    det: Detector,
+    /// Looks while nobody is in view: one thread takes a little longer but costs a quarter less CPU,
+    /// because two threads mostly wait for each other and for memory.
+    idle: Detector,
+    alone: bool,
     pub angle: i32,
     tried: usize,
     scans: usize,
@@ -185,8 +190,14 @@ pub struct Finder {
 }
 
 impl Finder {
-    pub fn new(det: Detector) -> Self {
-        Finder { det, angle: 0, tried: 0, scans: 0, second: None }
+    pub fn load(env: &Environment, base: &Path) -> Result<Self> {
+        let (det, idle) = (Detector::load(env, base, THREADS)?, Detector::load(env, base, 1)?);
+        Ok(Finder { det, idle, alone: true, angle: 0, tried: 0, scans: 0, second: None })
+    }
+
+    /// Forgets how the camera was turned.
+    pub fn reset(&mut self) {
+        (self.alone, self.angle, self.tried, self.scans, self.second) = (true, 0, 0, 0, None);
     }
 
     /// Looks from the remembered angle. If nobody is there, also tries one other angle, so a newly
@@ -217,6 +228,7 @@ impl Finder {
             }
             (self.angle, self.tried) = (turned, 0);
         }
+        self.alone = found.is_empty();
         Ok(found)
     }
 
@@ -230,7 +242,8 @@ impl Finder {
         known: &[Found],
     ) -> Result<Vec<Found>> {
         let mut out = vec![];
-        for seen in poses(&mut self.det, small, angle, max_area)? {
+        let det = if self.alone { &mut self.idle } else { &mut self.det };
+        for seen in poses(det, small, angle, max_area)? {
             let bbox = seen.bounds(small.w, small.h);
             if known.iter().any(|k| iou(k.bbox, bbox) > 0.2) {
                 continue;

@@ -33,4 +33,5 @@ pub const TTS_RATE: i32 = -20;
 pub const VOICE_VOLUME: f32 = 0.6;
 pub const VOICE_LEAD_SILENCE: f64 = 0.4;
 /// CPU threads per model. On a Pi 4, 3 or 4 are barely faster and run much hotter.
+/// While nobody is in view, faces are looked for with one.
 pub const THREADS: usize = 2;
